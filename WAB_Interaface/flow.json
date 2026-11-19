@@ -6,22 +6,9 @@
             "IPO_SELECT"
         ],
         "IPO_SELECT": [
-            "SEGMENT"
+            "ORDER_MATRIX"
         ],
-        "SEGMENT": [
-            "ORDER_DETAILS"
-        ],
-        "ORDER_DETAILS": [
-            "OPTION_DETAILS",
-            "REMARK"
-        ],
-        "OPTION_DETAILS": [
-            "REMARK"
-        ],
-        "REMARK": [
-            "CONFIRM"
-        ],
-        "CONFIRM": [
+        "ORDER_MATRIX": [
             "COMPLETE"
         ],
         "COMPLETE": []
@@ -31,6 +18,26 @@
             "id": "START",
             "title": "IPO Utility",
             "data": {
+                "allowed_sides": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "title": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "__example__": [
+                        {
+                            "id": "BUY",
+                            "title": "Buy"
+                        }
+                    ]
+                },
                 "ipo_list": {
                     "type": "array",
                     "items": {
@@ -47,13 +54,41 @@
                     "__example__": [
                         {
                             "id": "1",
-                            "title": "TATA CAPITAL IPO"
-                        },
-                        {
-                            "id": "2",
-                            "title": "SWIGGY IPO"
+                            "title": "DIKSHA POLYMERS"
                         }
                     ]
+                },
+                "category_options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "title": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "__example__": [
+                        {
+                            "id": "RETAIL:Subject To:8000",
+                            "title": "Retail - Subject To (₹8,000)"
+                        },
+                        {
+                            "id": "RETAIL:Kostak:450",
+                            "title": "Retail - Kostak (₹450)"
+                        }
+                    ]
+                },
+                "is_rate_editable": {
+                    "type": "boolean",
+                    "__example__": false
+                },
+                "is_fixed": {
+                    "type": "boolean",
+                    "__example__": true
                 }
             },
             "layout": {
@@ -76,16 +111,7 @@
                                 "label": "Order Type",
                                 "name": "side",
                                 "required": true,
-                                "data-source": [
-                                    {
-                                        "id": "BUY",
-                                        "title": "BUY"
-                                    },
-                                    {
-                                        "id": "SELL",
-                                        "title": "SELL"
-                                    }
-                                ]
+                                "data-source": "${data.allowed_sides}"
                             },
                             {
                                 "type": "Footer",
@@ -98,7 +124,10 @@
                                     },
                                     "payload": {
                                         "side": "${form.side}",
-                                        "ipo_list": "${data.ipo_list}"
+                                        "ipo_list": "${data.ipo_list}",
+                                        "category_options": "${data.category_options}",
+                                        "is_rate_editable": "${data.is_rate_editable}",
+                                        "is_fixed": "${data.is_fixed}"
                                     }
                                 }
                             }
@@ -131,13 +160,41 @@
                     "__example__": [
                         {
                             "id": "1",
-                            "title": "TATA CAPITAL IPO"
-                        },
-                        {
-                            "id": "2",
-                            "title": "SWIGGY IPO"
+                            "title": "DIKSHA POLYMERS"
                         }
                     ]
+                },
+                "category_options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "title": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "__example__": [
+                        {
+                            "id": "RETAIL:Subject To:8000",
+                            "title": "Retail - Subject To (₹8,000)"
+                        },
+                        {
+                            "id": "RETAIL:Kostak:450",
+                            "title": "Retail - Kostak (₹450)"
+                        }
+                    ]
+                },
+                "is_rate_editable": {
+                    "type": "boolean",
+                    "__example__": false
+                },
+                "is_fixed": {
+                    "type": "boolean",
+                    "__example__": true
                 }
             },
             "layout": {
@@ -153,7 +210,7 @@
                             },
                             {
                                 "type": "TextBody",
-                                "text": "Choose the IPO you want to place an order for."
+                                "text": "Choose the IPO to place your order for."
                             },
                             {
                                 "type": "Dropdown",
@@ -164,16 +221,19 @@
                             },
                             {
                                 "type": "Footer",
-                                "label": "Continue",
+                                "label": "Continue to Bids",
                                 "on-click-action": {
                                     "name": "navigate",
                                     "next": {
                                         "type": "screen",
-                                        "name": "SEGMENT"
+                                        "name": "ORDER_MATRIX"
                                     },
                                     "payload": {
                                         "side": "${data.side}",
-                                        "ipo_id": "${form.ipo_id}"
+                                        "ipo_id": "${form.ipo_id}",
+                                        "category_options": "${data.category_options}",
+                                        "is_rate_editable": "${data.is_rate_editable}",
+                                        "is_fixed": "${data.is_fixed}"
                                     }
                                 }
                             }
@@ -183,8 +243,8 @@
             }
         },
         {
-            "id": "SEGMENT",
-            "title": "Order Segment",
+            "id": "ORDER_MATRIX",
+            "title": "Enter Bid",
             "data": {
                 "side": {
                     "type": "string",
@@ -193,91 +253,38 @@
                 "ipo_id": {
                     "type": "string",
                     "__example__": "1"
-                }
-            },
-            "layout": {
-                "type": "SingleColumnLayout",
-                "children": [
-                    {
-                        "type": "Form",
-                        "name": "segment_form",
-                        "children": [
-                            {
-                                "type": "TextHeading",
-                                "text": "Select Segment"
+                },
+                "category_options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
                             },
-                            {
-                                "type": "TextBody",
-                                "text": "Choose your investor segment."
-                            },
-                            {
-                                "type": "RadioButtonsGroup",
-                                "label": "Segment",
-                                "name": "segment",
-                                "required": true,
-                                "data-source": [
-                                    {
-                                        "id": "RETAIL",
-                                        "title": "Retail"
-                                    },
-                                    {
-                                        "id": "SHNI",
-                                        "title": "SHNI"
-                                    },
-                                    {
-                                        "id": "BHNI",
-                                        "title": "BHNI"
-                                    },
-                                    {
-                                        "id": "PREMIUM",
-                                        "title": "Premium"
-                                    },
-                                    {
-                                        "id": "CALL",
-                                        "title": "Call"
-                                    },
-                                    {
-                                        "id": "PUT",
-                                        "title": "Put"
-                                    }
-                                ]
-                            },
-                            {
-                                "type": "Footer",
-                                "label": "Continue",
-                                "on-click-action": {
-                                    "name": "navigate",
-                                    "next": {
-                                        "type": "screen",
-                                        "name": "ORDER_DETAILS"
-                                    },
-                                    "payload": {
-                                        "side": "${data.side}",
-                                        "ipo_id": "${data.ipo_id}",
-                                        "segment": "${form.segment}"
-                                    }
-                                }
+                            "title": {
+                                "type": "string"
                             }
-                        ]
-                    }
-                ]
-            }
-        },
-        {
-            "id": "ORDER_DETAILS",
-            "title": "Order Details",
-            "data": {
-                "side": {
-                    "type": "string",
-                    "__example__": "BUY"
+                        }
+                    },
+                    "__example__": [
+                        {
+                            "id": "RETAIL:Subject To:8000",
+                            "title": "Retail - Subject To (₹8,000)"
+                        },
+                        {
+                            "id": "RETAIL:Kostak:450",
+                            "title": "Retail - Kostak (₹450)"
+                        }
+                    ]
                 },
-                "ipo_id": {
-                    "type": "string",
-                    "__example__": "1"
+                "is_rate_editable": {
+                    "type": "boolean",
+                    "__example__": false
                 },
-                "segment": {
-                    "type": "string",
-                    "__example__": "RETAIL"
+                "is_fixed": {
+                    "type": "boolean",
+                    "__example__": true
                 }
             },
             "layout": {
@@ -289,236 +296,55 @@
                         "children": [
                             {
                                 "type": "TextHeading",
-                                "text": "Order Details"
+                                "text": "Place Your Order"
+                            },
+                            {
+                                "type": "TextBody",
+                                "text": "Select your category and enter the number of lots to bid."
                             },
                             {
                                 "type": "Dropdown",
-                                "label": "Category",
-                                "name": "category",
+                                "label": "Category & Rate",
+                                "name": "bid_category",
                                 "required": true,
-                                "data-source": [
-                                    {
-                                        "id": "Kostak",
-                                        "title": "Kostak"
-                                    },
-                                    {
-                                        "id": "Subject To",
-                                        "title": "Subject To"
-                                    }
-                                ]
+                                "data-source": "${data.category_options}"
                             },
                             {
                                 "type": "TextInput",
-                                "label": "Quantity",
+                                "label": "Number of Lots",
                                 "name": "quantity",
+                                "input-type": "number",
                                 "required": true,
-                                "helper-text": "Number of lots"
+                                "helper-text": "Enter quantity of lots"
                             },
                             {
                                 "type": "TextInput",
-                                "label": "Rate",
+                                "label": "Rate per Lot (₹)",
                                 "name": "rate",
-                                "required": true,
-                                "helper-text": "Price per lot"
+                                "input-type": "number",
+                                "required": false,
+                                "visible": "${data.is_rate_editable}",
+                                "helper-text": "Enter your bidding rate"
+                            },
+                            {
+                                "type": "TextInput",
+                                "label": "Remark",
+                                "name": "remark",
+                                "required": false,
+                                "helper-text": "Note for the broker"
                             },
                             {
                                 "type": "Footer",
-                                "label": "Continue",
+                                "label": "Place Order",
                                 "on-click-action": {
-                                    "name": "navigate",
-                                    "next": {
-                                        "type": "screen",
-                                        "name": "REMARK"
-                                    },
+                                    "name": "data_exchange",
                                     "payload": {
+                                        "action": "place_order",
                                         "side": "${data.side}",
                                         "ipo_id": "${data.ipo_id}",
-                                        "segment": "${data.segment}",
-                                        "category": "${form.category}",
+                                        "bid_category": "${form.bid_category}",
                                         "quantity": "${form.quantity}",
                                         "rate": "${form.rate}",
-                                        "strike_price": "0",
-                                        "premium_quantity": "0",
-                                        "premium_rate": "0"
-                                    }
-                                }
-                            }
-                        ]
-                    }
-                ]
-            }
-        },
-        {
-            "id": "OPTION_DETAILS",
-            "title": "Option Details",
-            "data": {
-                "side": {
-                    "type": "string",
-                    "__example__": "BUY"
-                },
-                "ipo_id": {
-                    "type": "string",
-                    "__example__": "1"
-                },
-                "segment": {
-                    "type": "string",
-                    "__example__": "CALL"
-                },
-                "category": {
-                    "type": "string",
-                    "__example__": "Kostak"
-                },
-                "quantity": {
-                    "type": "string",
-                    "__example__": "5"
-                },
-                "rate": {
-                    "type": "string",
-                    "__example__": "100"
-                }
-            },
-            "layout": {
-                "type": "SingleColumnLayout",
-                "children": [
-                    {
-                        "type": "Form",
-                        "name": "option_form",
-                        "children": [
-                            {
-                                "type": "TextHeading",
-                                "text": "Option / Premium Details"
-                            },
-                            {
-                                "type": "TextBody",
-                                "text": "Enter additional details for CALL, PUT, or Premium orders."
-                            },
-                            {
-                                "type": "TextInput",
-                                "label": "Strike Price",
-                                "name": "strike_price",
-                                "required": false,
-                                "helper-text": "Required for CALL / PUT"
-                            },
-                            {
-                                "type": "TextInput",
-                                "label": "Premium Quantity",
-                                "name": "premium_quantity",
-                                "required": false
-                            },
-                            {
-                                "type": "TextInput",
-                                "label": "Premium Rate",
-                                "name": "premium_rate",
-                                "required": false
-                            },
-                            {
-                                "type": "Footer",
-                                "label": "Continue",
-                                "on-click-action": {
-                                    "name": "navigate",
-                                    "next": {
-                                        "type": "screen",
-                                        "name": "REMARK"
-                                    },
-                                    "payload": {
-                                        "side": "${data.side}",
-                                        "ipo_id": "${data.ipo_id}",
-                                        "segment": "${data.segment}",
-                                        "category": "${data.category}",
-                                        "quantity": "${data.quantity}",
-                                        "rate": "${data.rate}",
-                                        "strike_price": "${form.strike_price}",
-                                        "premium_quantity": "${form.premium_quantity}",
-                                        "premium_rate": "${form.premium_rate}"
-                                    }
-                                }
-                            }
-                        ]
-                    }
-                ]
-            }
-        },
-        {
-            "id": "REMARK",
-            "title": "Remark",
-            "data": {
-                "side": {
-                    "type": "string",
-                    "__example__": "BUY"
-                },
-                "ipo_id": {
-                    "type": "string",
-                    "__example__": "1"
-                },
-                "segment": {
-                    "type": "string",
-                    "__example__": "RETAIL"
-                },
-                "category": {
-                    "type": "string",
-                    "__example__": "Kostak"
-                },
-                "quantity": {
-                    "type": "string",
-                    "__example__": "5"
-                },
-                "rate": {
-                    "type": "string",
-                    "__example__": "100"
-                },
-                "strike_price": {
-                    "type": "string",
-                    "__example__": "0"
-                },
-                "premium_quantity": {
-                    "type": "string",
-                    "__example__": "0"
-                },
-                "premium_rate": {
-                    "type": "string",
-                    "__example__": "0"
-                }
-            },
-            "layout": {
-                "type": "SingleColumnLayout",
-                "children": [
-                    {
-                        "type": "Form",
-                        "name": "remark_form",
-                        "children": [
-                            {
-                                "type": "TextHeading",
-                                "text": "Add Remark"
-                            },
-                            {
-                                "type": "TextBody",
-                                "text": "Add an optional note for this order."
-                            },
-                            {
-                                "type": "TextArea",
-                                "label": "Remark (Optional)",
-                                "name": "remark",
-                                "required": false
-                            },
-                            {
-                                "type": "Footer",
-                                "label": "Review Order",
-                                "on-click-action": {
-                                    "name": "navigate",
-                                    "next": {
-                                        "type": "screen",
-                                        "name": "CONFIRM"
-                                    },
-                                    "payload": {
-                                        "side": "${data.side}",
-                                        "ipo_id": "${data.ipo_id}",
-                                        "segment": "${data.segment}",
-                                        "category": "${data.category}",
-                                        "quantity": "${data.quantity}",
-                                        "rate": "${data.rate}",
-                                        "strike_price": "${data.strike_price}",
-                                        "premium_quantity": "${data.premium_quantity}",
-                                        "premium_rate": "${data.premium_rate}",
                                         "remark": "${form.remark}"
                                     }
                                 }
@@ -529,143 +355,18 @@
             }
         },
         {
-            "id": "CONFIRM",
-            "title": "Confirm Order",
-            "data": {
-                "side": {
-                    "type": "string",
-                    "__example__": "BUY"
-                },
-                "ipo_id": {
-                    "type": "string",
-                    "__example__": "1"
-                },
-                "segment": {
-                    "type": "string",
-                    "__example__": "RETAIL"
-                },
-                "category": {
-                    "type": "string",
-                    "__example__": "Kostak"
-                },
-                "quantity": {
-                    "type": "string",
-                    "__example__": "5"
-                },
-                "rate": {
-                    "type": "string",
-                    "__example__": "100"
-                },
-                "strike_price": {
-                    "type": "string",
-                    "__example__": "0"
-                },
-                "premium_quantity": {
-                    "type": "string",
-                    "__example__": "0"
-                },
-                "premium_rate": {
-                    "type": "string",
-                    "__example__": "0"
-                },
-                "remark": {
-                    "type": "string",
-                    "__example__": ""
-                }
-            },
-            "layout": {
-                "type": "SingleColumnLayout",
-                "children": [
-                    {
-                        "type": "Form",
-                        "name": "confirm_form",
-                        "children": [
-                            {
-                                "type": "TextHeading",
-                                "text": "Confirm Your Order"
-                            },
-                            {
-                                "type": "TextBody",
-                                "text": "Please review before submitting."
-                            },
-                            {
-                                "type": "TextSubheading",
-                                "text": "Order Summary"
-                            },
-                            {
-                                "type": "TextCaption",
-                                "text": "ORDER SIDE"
-                            },
-                            {
-                                "type": "TextBody",
-                                "text": "${data.side}"
-                            },
-                            {
-                                "type": "TextCaption",
-                                "text": "SEGMENT"
-                            },
-                            {
-                                "type": "TextBody",
-                                "text": "${data.segment}"
-                            },
-                            {
-                                "type": "TextCaption",
-                                "text": "CATEGORY"
-                            },
-                            {
-                                "type": "TextBody",
-                                "text": "${data.category}"
-                            },
-                            {
-                                "type": "TextCaption",
-                                "text": "QUANTITY (LOTS)"
-                            },
-                            {
-                                "type": "TextBody",
-                                "text": "${data.quantity}"
-                            },
-                            {
-                                "type": "TextCaption",
-                                "text": "RATE"
-                            },
-                            {
-                                "type": "TextBody",
-                                "text": "${data.rate}"
-                            },
-                            {
-                                "type": "Footer",
-                                "label": "Place Order",
-                                "on-click-action": {
-                                    "name": "data_exchange",
-                                    "payload": {
-                                        "side": "${data.side}",
-                                        "ipo_id": "${data.ipo_id}",
-                                        "segment": "${data.segment}",
-                                        "category": "${data.category}",
-                                        "quantity": "${data.quantity}",
-                                        "rate": "${data.rate}",
-                                        "strike_price": "${data.strike_price}",
-                                        "premium_quantity": "${data.premium_quantity}",
-                                        "premium_rate": "${data.premium_rate}",
-                                        "remark": "${data.remark}",
-                                        "action": "place_order"
-                                    }
-                                }
-                            }
-                        ]
-                    }
-                ]
-            }
-        },
-        {
             "id": "COMPLETE",
-            "title": "Order Placed",
+            "title": "Order Status",
             "terminal": true,
             "success": true,
             "data": {
+                "confirmation_title": {
+                    "type": "string",
+                    "__example__": "Order Placed Successfully"
+                },
                 "confirmation_text": {
                     "type": "string",
-                    "__example__": "Your BUY order has been placed successfully."
+                    "__example__": "Your order has been placed successfully."
                 }
             },
             "layout": {
@@ -677,7 +378,7 @@
                         "children": [
                             {
                                 "type": "TextHeading",
-                                "text": "Order Placed"
+                                "text": "${data.confirmation_title}"
                             },
                             {
                                 "type": "TextBody",

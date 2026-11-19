@@ -7,11 +7,12 @@ from sqlalchemy import select, desc, func, text
 from sqlalchemy.orm import selectinload
 
 from ..database import get_db
-from ..models import Contact, Conversation, Message, CannedResponse, utcnow
+from ..models import Contact, Conversation, Message, CannedResponse, WhatsAppFlowConfig, utcnow
 from ..schemas import (
     ConversationResponse, MessageResponse, MessageCreate,
     CannedResponseItem, CannedResponseCreate, OutboundLogCreate,
-    ContactUpdate, ContactResponse
+    ContactUpdate, ContactResponse,
+    FlowConfigResponse, FlowConfigUpdate, BrokerItem, IpoItem
 )
 from ..whatsapp_client import whatsapp_client
 from ..websocket_manager import manager
@@ -38,11 +39,15 @@ def is_within_24_hours(last_inbound_time: Optional[datetime]) -> bool:
 async def list_conversations(
     search: Optional[str] = None,
     unread_only: bool = False,
+    broker_id: Optional[int] = Query(None),
     db: AsyncSession = Depends(get_db)
 ):
-    """Lists all conversations ordered by most recent message."""
+    """Lists all conversations ordered by most recent message, optionally filtered by broker_id."""
     query = select(Conversation).options(selectinload(Conversation.contact)).order_by(desc(Conversation.last_message_time))
     
+    if broker_id is not None:
+        query = query.where(Conversation.broker_id == broker_id)
+
     if unread_only:
         query = query.where(Conversation.unread_count > 0)
         
@@ -201,6 +206,7 @@ from pydantic import BaseModel
 class FlowRequest(BaseModel):
     phone_number: str
     template_name: str = "place_ipo_order"
+    broker_id: Optional[int] = None
 
 @router.post("/messages/send-flow")
 async def send_flow_template(
@@ -208,6 +214,7 @@ async def send_flow_template(
     db: AsyncSession = Depends(get_db)
 ):
     clean_phone = flow_req.phone_number.replace("+", "").replace(" ", "").replace("-", "")
+    token_val = f"{flow_req.broker_id}:{clean_phone}" if flow_req.broker_id else clean_phone
     
     # 1. Find or create Contact & Conversation
     stmt = select(Contact).where(Contact.phone_number == clean_phone)
@@ -233,7 +240,44 @@ async def send_flow_template(
         "Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}",
         "Content-Type": "application/json"
     }
-    payload = {
+
+    # 1. Try sending as interactive flow message
+    interactive_payload = {
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": clean_phone,
+        "type": "interactive",
+        "interactive": {
+            "type": "flow",
+            "header": {
+                "type": "text",
+                "text": "IPO Utility"
+            },
+            "body": {
+                "text": "Tap the button below to view active IPOs and place your order."
+            },
+            "footer": {
+                "text": "Instant Order Entry"
+            },
+            "action": {
+                "name": "flow",
+                "parameters": {
+                    "mode": "draft",
+                    "flow_message_version": "3",
+                    "flow_token": token_val,
+                    "flow_id": "1032833092921731",
+                    "flow_cta": "Place IPO Order",
+                    "flow_action": "navigate",
+                    "flow_action_payload": {
+                        "screen": "START"
+                    }
+                }
+            }
+        }
+    }
+
+    # Fallback template payload
+    template_payload = {
         "messaging_product": "whatsapp",
         "to": clean_phone,
         "type": "template",
@@ -249,7 +293,7 @@ async def send_flow_template(
                         {
                             "type": "action",
                             "action": {
-                                "flow_token": clean_phone
+                                "flow_token": token_val
                             }
                         }
                     ]
@@ -264,7 +308,11 @@ async def send_flow_template(
     
     try:
         async with httpx.AsyncClient() as client:
-            resp = await client.post(url, headers=headers, json=payload, timeout=15)
+            resp = await client.post(url, headers=headers, json=interactive_payload, timeout=15)
+            if not resp.is_success:
+                # Fallback to template
+                resp = await client.post(url, headers=headers, json=template_payload, timeout=15)
+
             if not resp.is_success:
                 status = "failed"
                 error_msg = resp.text
@@ -681,3 +729,177 @@ async def update_contact(
     })
 
     return contact
+
+
+# --- Dynamic Flow & WhatsApp Admin Settings Routes ---
+
+@router.get("/flow-config", response_model=FlowConfigResponse)
+async def get_flow_config(db: AsyncSession = Depends(get_db)):
+    """Retrieves current WhatsApp Flow configuration, broker list, and available active IPOs."""
+    # 1. Fetch or initialize config row 1
+    stmt = select(WhatsAppFlowConfig).where(WhatsAppFlowConfig.id == 1)
+    res = await db.execute(stmt)
+    config = res.scalar_one_or_none()
+
+    if not config:
+        config = WhatsAppFlowConfig(
+            id=1,
+            broker_routing_mode="selected_broker",
+            selected_broker_id=1,
+            allowed_sides="BUY",
+            selected_ipo_ids=[],
+            pricing_mode="OPEN",
+            is_rate_editable=True,
+            fixed_rates={},
+            updated_by="system"
+        )
+        db.add(config)
+        await db.commit()
+        await db.refresh(config)
+
+    # 2. Fetch all active brokers from home_customuser
+    broker_query = text(
+        "SELECT id, username, first_name, last_name, Mobileno "
+        "FROM home_customuser "
+        "WHERE is_active = 1 "
+        "ORDER BY username ASC"
+    )
+    b_res = await db.execute(broker_query)
+    brokers = [
+        BrokerItem(
+            id=row[0],
+            username=row[1] or f"broker_{row[0]}",
+            first_name=row[2],
+            last_name=row[3],
+            phone_number=row[4]
+        )
+        for row in b_res.fetchall()
+    ]
+
+    # 3. Fetch active IPOs for the selected broker (or fallback to all active IPOs)
+    target_broker_id = config.selected_broker_id or 56
+    ipo_query = text(
+        "SELECT id, IpoName "
+        "FROM home_currentiponame "
+        "WHERE user_id = :bid AND Active = 1 "
+        "ORDER BY IpoName ASC"
+    )
+    ipo_res = await db.execute(ipo_query, {"bid": target_broker_id})
+    available_ipos = [
+        IpoItem(id=row[0], name=row[1], active=True)
+        for row in ipo_res.fetchall()
+    ]
+    if not available_ipos:
+        fallback_query = text(
+            "SELECT MIN(id) as id, TRIM(IpoName) as IpoName "
+            "FROM home_currentiponame "
+            "WHERE Active = 1 AND IpoName IS NOT NULL AND TRIM(IpoName) != '' "
+            "GROUP BY TRIM(IpoName) "
+            "ORDER BY TRIM(IpoName) ASC"
+        )
+        fb_res = await db.execute(fallback_query)
+        available_ipos = [
+            IpoItem(id=row[0], name=row[1], active=True)
+            for row in fb_res.fetchall()
+        ]
+
+    return FlowConfigResponse(
+        id=config.id,
+        broker_routing_mode=config.broker_routing_mode,
+        selected_broker_id=config.selected_broker_id,
+        allowed_sides=config.allowed_sides,
+        selected_ipo_ids=config.selected_ipo_ids or [],
+        pricing_mode=config.pricing_mode,
+        is_rate_editable=bool(config.is_rate_editable),
+        fixed_rates=config.fixed_rates or {},
+        updated_by=config.updated_by,
+        updated_at=config.updated_at,
+        brokers=brokers,
+        available_ipos=available_ipos
+    )
+
+
+@router.post("/flow-config", response_model=FlowConfigResponse)
+async def update_flow_config(
+    payload: FlowConfigUpdate,
+    db: AsyncSession = Depends(get_db)
+):
+    """Updates WhatsApp Flow dynamic parameters, active broker, allowed order types, and fixed rates."""
+    stmt = select(WhatsAppFlowConfig).where(WhatsAppFlowConfig.id == 1)
+    res = await db.execute(stmt)
+    config = res.scalar_one_or_none()
+
+    if not config:
+        config = WhatsAppFlowConfig(id=1)
+        db.add(config)
+
+    config.broker_routing_mode = payload.broker_routing_mode
+    config.selected_broker_id = payload.selected_broker_id
+    config.allowed_sides = payload.allowed_sides
+    config.selected_ipo_ids = payload.selected_ipo_ids
+    config.pricing_mode = payload.pricing_mode
+    config.is_rate_editable = payload.is_rate_editable
+    config.fixed_rates = payload.fixed_rates
+    config.updated_by = payload.updated_by or "admin"
+    config.updated_at = utcnow()
+
+    await db.commit()
+    await db.refresh(config)
+
+    # Broadcast updated configuration live to all connected sessions
+    await manager.broadcast("FLOW_CONFIG_UPDATED", {
+        "broker_routing_mode": config.broker_routing_mode,
+        "selected_broker_id": config.selected_broker_id,
+        "allowed_sides": config.allowed_sides,
+        "pricing_mode": config.pricing_mode,
+        "is_rate_editable": config.is_rate_editable
+    })
+
+    return await get_flow_config(db)
+
+
+@router.get("/ipos", response_model=List[IpoItem])
+async def get_active_ipos(
+    broker_id: Optional[int] = Query(None),
+    scope: Optional[str] = Query("broker"),
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieves active IPOs for a given broker or across all brokers."""
+    if scope == "all" or broker_id == 0:
+        ipo_query = text(
+            "SELECT MIN(id) as id, TRIM(IpoName) as IpoName "
+            "FROM home_currentiponame "
+            "WHERE Active = 1 AND IpoName IS NOT NULL AND TRIM(IpoName) != '' "
+            "GROUP BY TRIM(IpoName) "
+            "ORDER BY TRIM(IpoName) ASC"
+        )
+        ipo_res = await db.execute(ipo_query)
+        return [IpoItem(id=row[0], name=row[1], active=True) for row in ipo_res.fetchall()]
+
+    if not broker_id:
+        # Default to selected broker from flow config or broker 56
+        cfg_res = await db.execute(select(WhatsAppFlowConfig.selected_broker_id).where(WhatsAppFlowConfig.id == 1))
+        broker_id = cfg_res.scalar_one_or_none() or 56
+
+    ipo_query = text(
+        "SELECT id, IpoName FROM home_currentiponame "
+        "WHERE user_id = :bid AND Active = 1 "
+        "ORDER BY IpoName ASC"
+    )
+    ipo_res = await db.execute(ipo_query, {"bid": broker_id})
+    ipos = [IpoItem(id=row[0], name=row[1], active=True) for row in ipo_res.fetchall()]
+    
+    # If the chosen broker has 0 IPOs, fallback to all active IPOs
+    if not ipos:
+        fallback_query = text(
+            "SELECT MIN(id) as id, TRIM(IpoName) as IpoName "
+            "FROM home_currentiponame "
+            "WHERE Active = 1 AND IpoName IS NOT NULL AND TRIM(IpoName) != '' "
+            "GROUP BY TRIM(IpoName) "
+            "ORDER BY TRIM(IpoName) ASC"
+        )
+        fb_res = await db.execute(fallback_query)
+        ipos = [IpoItem(id=row[0], name=row[1], active=True) for row in fb_res.fetchall()]
+        
+    return ipos
+

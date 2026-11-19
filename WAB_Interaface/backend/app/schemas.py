@@ -111,3 +111,51 @@ class CannedResponseCreate(BaseModel):
     title: str
     body: str
     category: str = "General"
+
+
+class BrokerItem(BaseModel):
+    id: int
+    username: str
+    phone_number: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+
+
+class IpoItem(BaseModel):
+    id: int
+    name: str
+    active: bool = True
+
+
+class FlowConfigUpdate(BaseModel):
+    broker_routing_mode: str = "selected_broker"  # "selected_broker" or "client_broker"
+    selected_broker_id: Optional[int] = None
+    allowed_sides: str = "BUY"  # "BUY", "SELL", "BOTH"
+    selected_ipo_ids: List[int] = []
+    pricing_mode: str = "OPEN"  # "OPEN" or "FIXED"
+    is_rate_editable: bool = True
+    fixed_rates: dict = {}
+    updated_by: Optional[str] = None
+
+
+class FlowConfigResponse(BaseModel):
+    id: int
+    broker_routing_mode: str
+    selected_broker_id: Optional[int] = None
+    allowed_sides: str
+    selected_ipo_ids: List[int] = []
+    pricing_mode: str
+    is_rate_editable: bool
+    fixed_rates: dict = {}
+    updated_by: Optional[str] = None
+    updated_at: Optional[datetime] = None
+    brokers: List[BrokerItem] = []
+    available_ipos: List[IpoItem] = []
+
+    @field_serializer("updated_at")
+    def serialize_dates(self, dt: Optional[datetime]) -> Optional[str]:
+        return serialize_datetime(dt)
+
+    class Config:
+        from_attributes = True
+

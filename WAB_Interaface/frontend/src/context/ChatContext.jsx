@@ -38,6 +38,9 @@ const playNotificationSound = () => {
 };
 
 export const ChatProvider = ({ children }) => {
+  const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const brokerId = urlParams?.get('broker_id') || (typeof localStorage !== 'undefined' ? localStorage.getItem('broker_id') : null);
+
   const [conversations, setConversations] = useState([]);
   const [activeConversation, setActiveConversation] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -53,11 +56,12 @@ export const ChatProvider = ({ children }) => {
   const activeConvRef = useRef(activeConversation);
   activeConvRef.current = activeConversation;
 
-  // 1. Fetch Conversations from backend
+  // 1. Fetch Conversations from backend (scoped by broker_id if present)
   const fetchConversations = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      const res = await fetch('/chat-api/conversations');
+      const endpoint = brokerId ? `/chat-api/conversations?broker_id=${brokerId}` : '/chat-api/conversations';
+      const res = await fetch(endpoint);
       if (res.ok) {
         const data = await res.json();
         setConversations(data);
@@ -67,7 +71,7 @@ export const ChatProvider = ({ children }) => {
     } finally {
       setTimeout(() => setIsRefreshing(false), 600);
     }
-  }, []);
+  }, [brokerId]);
 
   // 2. Fetch Canned Replies
   const fetchCannedReplies = useCallback(async () => {
@@ -214,7 +218,9 @@ export const ChatProvider = ({ children }) => {
     fetchCannedReplies();
 
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${wsProtocol}//${window.location.host}/chat-api/ws`;
+    const wsUrl = brokerId 
+      ? `${wsProtocol}//${window.location.host}/chat-api/ws?broker_id=${brokerId}`
+      : `${wsProtocol}//${window.location.host}/chat-api/ws`;
 
     let reconnectTimer;
     const connectWS = () => {
@@ -260,6 +266,9 @@ export const ChatProvider = ({ children }) => {
                 fetch(`/chat-api/conversations/${message.conversation_id}/read`, { method: 'POST' });
               }
             }
+          } else if (type === 'NEW_FLOW_ORDER') {
+            playNotificationSound();
+            window.dispatchEvent(new CustomEvent('new_flow_order', { detail: data }));
           } else if (type === 'MESSAGE_STATUS_UPDATE') {
             const { message_id, status, error_message } = data;
             setMessages(prev => prev.map(m => m.id === message_id ? { ...m, status, error_message } : m));

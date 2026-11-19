@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { ChatProvider, useChat } from './context/ChatContext';
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
+import { FlowSettingsModal } from './components/FlowSettingsModal';
+import { AdminPage } from './components/AdminPage';
 import { Loader2 } from 'lucide-react';
 
 
@@ -136,8 +138,9 @@ function SetupDropdown() {
   );
 }
 
-function MainLayout({ username }) {
+function MainLayout({ username, onOpenAdmin }) {
   const { activeConversation } = useChat();
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden', backgroundColor: '#686868' }}>
       {/* Django-style Header */}
@@ -184,6 +187,27 @@ function MainLayout({ username }) {
           <a href="/chat" style={{ color: 'white', textDecoration: 'none' }}>
             <b style={{ color: '#fff' }}>|</b> &nbsp; WhatsApp Chat
           </a>
+
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            style={{
+              background: '#00a884',
+              color: 'white',
+              border: 'none',
+              borderRadius: '4px',
+              padding: '5px 14px',
+              cursor: 'pointer',
+              fontSize: '13px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontWeight: 600,
+              boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+            }}
+          >
+            <span>⚙️ WhatsApp Flow Admin</span>
+          </button>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '15px', fontSize: '14px', fontWeight: 'normal' }}>
@@ -207,6 +231,32 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [username, setUsername] = useState('');
+  
+  // Detect if browser is on /chat/admin or /chat/
+  const [currentPage, setCurrentPage] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname.toLowerCase();
+      return path.includes('/admin') ? 'admin' : 'chat';
+    }
+    return 'chat';
+  });
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const path = window.location.pathname.toLowerCase();
+      setCurrentPage(path.includes('/admin') ? 'admin' : 'chat');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateTo = (page) => {
+    setCurrentPage(page);
+    const targetUrl = page === 'admin' ? '/chat/admin' : '/chat/';
+    if (window.location.pathname !== targetUrl) {
+      window.history.pushState({}, '', targetUrl);
+    }
+  };
 
   useEffect(() => {
     async function checkAuth() {
@@ -246,9 +296,21 @@ function App() {
     return <TempLogin onLogin={() => setIsAuthenticated(true)} />;
   }
 
+  if (currentPage === 'admin') {
+    return (
+      <AdminPage 
+        onBack={() => navigateTo('chat')} 
+        username={username} 
+      />
+    );
+  }
+
   return (
     <ChatProvider>
-      <MainLayout username={username} />
+      <MainLayout 
+        username={username} 
+        onOpenAdmin={() => navigateTo('admin')} 
+      />
     </ChatProvider>
   );
 }

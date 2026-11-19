@@ -1,6 +1,8 @@
 import logging
 import hmac
 import hashlib
+import time
+from collections import defaultdict
 from fastapi import APIRouter, Request, Query, Response, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
@@ -10,6 +12,24 @@ from ..webhook_handler import process_webhook_payload
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat-api", tags=["Webhook"])
+
+# Sliding window rate limiter for flow requests
+FLOW_IP_HISTORY = defaultdict(list)
+FLOW_PHONE_HISTORY = defaultdict(list)
+RATE_LIMIT_WINDOW = 60  # seconds
+MAX_REQ_PER_IP = 30
+MAX_REQ_PER_PHONE = 12
+
+def is_rate_limited(history_dict: dict, key: str, max_limit: int) -> bool:
+    if not key:
+        return False
+    now = time.time()
+    history = history_dict[key]
+    history_dict[key] = [t for t in history if now - t < RATE_LIMIT_WINDOW]
+    if len(history_dict[key]) >= max_limit:
+        return True
+    history_dict[key].append(now)
+    return False
 
 def verify_meta_signature(raw_body: bytes, signature_header: str) -> bool:
     """Verifies X-Hub-Signature-256 header against WHATSAPP_APP_SECRET."""
@@ -81,6 +101,14 @@ async def receive_webhook(
     return {"status": "success"}
 
 
+@router.get("/whatsapp/flow-endpoint/")
+@router.get("/whatsapp/flow-endpoint")
+@router.get("/flow-endpoint/")
+@router.get("/flow-endpoint")
+async def handle_whatsapp_flow_get():
+    return {"status": "active", "service": "WhatsApp Flow Endpoint"}
+
+
 @router.post("/whatsapp/flow-endpoint/")
 @router.post("/whatsapp/flow-endpoint")
 @router.post("/flow-endpoint/")
@@ -116,6 +144,15 @@ async def handle_whatsapp_flow(request: Request):
         from whatsapp.flow_crypto import decrypt_request, encrypt_response, FlowDecryptionError
         from whatsapp.flow_endpoint import handle_flow_action
 
+        client_ip = request.client.host if request.client else "unknown"
+        forwarded_for = request.headers.get("x-forwarded-for")
+        if forwarded_for:
+            client_ip = forwarded_for.split(",")[0].strip()
+
+        if is_rate_limited(FLOW_IP_HISTORY, client_ip, MAX_REQ_PER_IP):
+            logger.warning(f"Flow rate limit exceeded for IP: {client_ip}")
+            return Response(content="Rate limit exceeded", status_code=429)
+
         payload = await request.json()
         encrypted_flow_data = payload.get("encrypted_flow_data")
         encrypted_aes_key = payload.get("encrypted_aes_key")
@@ -142,10 +179,33 @@ async def handle_whatsapp_flow(request: Request):
 
         logger.info(f"Decrypted Flow Request via FastAPI: {decrypted_body}")
 
-        # Process logic in worker thread (safe for Django ORM)
+        # Rate limit per phone / user token (exempting Meta Flow Builder sandbox preview)
+        token_or_phone = decrypted_body.get("flow_token") or ""
+        if "flows-builder" not in str(token_or_phone) and is_rate_limited(FLOW_PHONE_HISTORY, token_or_phone, MAX_REQ_PER_PHONE):
+            logger.warning(f"Flow rate limit exceeded for user: {token_or_phone}")
+            rate_limit_resp = {
+                "screen": "COMPLETE",
+                "data": {
+                    "confirmation_title": "Too Many Requests",
+                    "confirmation_text": "⚠️ You have submitted multiple requests recently. Please wait a minute before trying again."
+                }
+            }
+            encrypted_b64 = encrypt_response(rate_limit_resp, aes_key, iv)
+            return Response(content=encrypted_b64, media_type="text/plain")
+
+        # Process logic in worker thread (safe for Django ORM with connection recycling)
         import asyncio
         customer_phone = request.query_params.get("phone") or request.headers.get("X-Customer-Phone")
-        response_dict = await asyncio.to_thread(handle_flow_action, decrypted_body, customer_phone=customer_phone)
+
+        def _safe_flow_call(payload, phone):
+            from django.db import close_old_connections
+            close_old_connections()
+            try:
+                return handle_flow_action(payload, customer_phone=phone)
+            finally:
+                close_old_connections()
+
+        response_dict = await asyncio.to_thread(_safe_flow_call, decrypted_body, customer_phone)
 
         # Encrypt response
         encrypted_response_b64 = encrypt_response(response_dict, aes_key, iv)

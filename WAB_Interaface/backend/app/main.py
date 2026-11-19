@@ -2,7 +2,8 @@ import logging
 import os
 from pathlib import Path
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from typing import Optional
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -81,8 +82,8 @@ app.mount("/chat-api/media/local", StaticFiles(directory=UPLOAD_DIR), name="loca
 
 # WebSocket endpoint for real-time live inbox updates
 @app.websocket("/chat-api/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    await manager.connect(websocket)
+async def websocket_endpoint(websocket: WebSocket, broker_id: Optional[int] = Query(None)):
+    await manager.connect(websocket, broker_id=broker_id)
     try:
         while True:
             data = await websocket.receive_text()

@@ -2331,5 +2331,84 @@
 <script src="{% static 'DataTables/js/pdfmake.min.js' %}"></script>
 <script src="{% static 'DataTables/js/vfs_fonts.js' %}"></script>
 {% comment %} <script src="{% static 'JS/sorttable.js' %}"></script> {% endcomment %}
+<script>
+(function() {
+    // Real-Time WhatsApp Flow Order Alert via WebSocket
+    var brokerId = "{{ request.user.id|default:'56' }}";
+    var wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    var wsHost = window.location.hostname + (window.location.port ? ':8005' : '');
+    var wsUrl = wsProto + '//' + wsHost + '/chat-api/ws?broker_id=' + brokerId;
+
+    var toastContainer = null;
+    function showOrderToast(order) {
+        if (!toastContainer) {
+            toastContainer = document.createElement('div');
+            toastContainer.style.position = 'fixed';
+            toastContainer.style.top = '20px';
+            toastContainer.style.right = '20px';
+            toastContainer.style.zIndex = '99999';
+            document.body.appendChild(toastContainer);
+        }
+
+        var toast = document.createElement('div');
+        toast.style.backgroundColor = '#107c41';
+        toast.style.color = '#ffffff';
+        toast.style.padding = '14px 20px';
+        toast.style.borderRadius = '8px';
+        toast.style.marginBottom = '10px';
+        toast.style.boxShadow = '0 4px 15px rgba(0,0,0,0.3)';
+        toast.style.fontFamily = 'system-ui, sans-serif';
+        toast.style.fontSize = '14px';
+        toast.style.display = 'flex';
+        toast.style.alignItems = 'center';
+        toast.style.gap = '12px';
+        toast.style.cursor = 'pointer';
+        toast.innerHTML = '<strong>🔔 New WhatsApp Order:</strong> #' + order.order_id + ' • ' + order.customer_name + ' • ' + order.quantity + ' lots @ ₹' + order.rate + ' (' + order.category + ') &nbsp;<span style="text-decoration: underline; font-size: 12px;">Click to Refresh</span>';
+        
+        toast.onclick = function() { location.reload(); };
+
+        toastContainer.appendChild(toast);
+
+        // Chime notification using Web Audio API
+        try {
+            var ctx = new (window.AudioContext || window.webkitAudioContext)();
+            var osc = ctx.createOscillator();
+            var gain = ctx.createGain();
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+            osc.frequency.setValueAtTime(880, ctx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.3, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.35);
+            osc.start(ctx.currentTime);
+            osc.stop(ctx.currentTime + 0.35);
+        } catch(e) {}
+
+        setTimeout(function() {
+            if (toast.parentNode) toast.parentNode.removeChild(toast);
+        }, 8000);
+    }
+
+    function initOrderWS() {
+        try {
+            var ws = new WebSocket(wsUrl);
+            ws.onmessage = function(e) {
+                try {
+                    var msg = JSON.parse(e.data);
+                    if (msg.type === 'NEW_FLOW_ORDER' && msg.data) {
+                        showOrderToast(msg.data);
+                    }
+                } catch(err) {}
+            };
+            ws.onclose = function() {
+                setTimeout(initOrderWS, 5000);
+            };
+        } catch(err) {}
+    }
+    initOrderWS();
+})();
+</script>
+
 {% include 'partials/ipo_shortcuts.html' %}
 {% endblock %}

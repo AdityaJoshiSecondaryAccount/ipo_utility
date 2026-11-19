@@ -18,30 +18,6 @@ class Migration(migrations.Migration):
         ('auth', '0012_alter_user_first_name_max_length'),
     ]
 
-    replaces = [
-        ('home', '0001_initial'),
-        ('home', '0002_alter_accounting_id_alter_clientdetail_id_and_more'),
-        ('home', '0002_alter_customuser_expiry_date_accounting'),
-        ('home', '0002_alter_customuser_expiry_date'),
-        ('home', '0003_alter_customuser_expiry_date'),
-        ('home', '0003_order_remark_alter_customuser_expiry_date'),
-        ('home', '0004_alter_customuser_expiry_date'),
-        ('home', '0004_alter_customuser_expiry_date_sharedlink'),
-        ('home', '0005_alter_customuser_expiry_date'),
-        ('home', '0005_merge_20251210_1425'),
-        ('home', '0006_alter_customuser_expiry_date'),
-        ('home', '0007_accounting_deleted_at_accounting_is_deleted_and_more'),
-        ('home', '0007_customuser_whatsapp_session_and_more'),
-        ('home', '0008_ratelist_sharedlink'),
-        ('home', '0008_remove_customuser_whatsapp_session_and_more'),
-        ('home', '0009_remove_currentiponame_is_hidden_and_more'),
-        ('home', '0010_accounting_deleted_at_accounting_is_deleted_and_more'),
-        ('home', '0011_accounting_transfer_batch_id'),
-        ('home', '0012_alter_customuser_expiry_date'),
-        ('home', '0013_merge_20261015_1143'),
-        ('home', '0014_auto_20261015_1143'),
-    ]
-
     operations = [
         migrations.CreateModel(
             name='CustomUser',

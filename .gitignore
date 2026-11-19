@@ -122,3 +122,6 @@ test-results/
 playwright-report/
 playwright/.auth/
 *.webm
+
+/migrations
+home/migrations/

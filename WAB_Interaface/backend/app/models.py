@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, Index
+from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, Index, BigInteger, JSON
 from sqlalchemy.orm import relationship
 from .database import Base
 
@@ -10,7 +10,8 @@ class Contact(Base):
     __tablename__ = "contacts"
 
     id = Column(Integer, primary_key=True, index=True)
-    phone_number = Column(String(50), unique=True, index=True, nullable=False)
+    broker_id = Column(Integer, nullable=True, index=True)
+    phone_number = Column(String(50), index=True, nullable=False)
     name = Column(String(200), nullable=True)
     wa_profile_name = Column(String(200), nullable=True)
     avatar_url = Column(String(500), nullable=True)
@@ -19,12 +20,17 @@ class Contact(Base):
 
     conversations = relationship("Conversation", back_populates="contact", cascade="all, delete-orphan")
 
+    __table_args__ = (
+        Index("unique_broker_contact_phone", "broker_id", "phone_number", unique=True),
+    )
+
 
 class Conversation(Base):
     __tablename__ = "conversations"
 
     id = Column(Integer, primary_key=True, index=True)
-    contact_id = Column(Integer, ForeignKey("contacts.id"), nullable=False, unique=True)
+    broker_id = Column(Integer, nullable=True, index=True)
+    contact_id = Column(Integer, ForeignKey("contacts.id"), nullable=False)
     unread_count = Column(Integer, default=0)
     last_message_text = Column(Text, nullable=True)
     last_message_time = Column(DateTime, default=utcnow, index=True)
@@ -37,11 +43,16 @@ class Conversation(Base):
     contact = relationship("Contact", back_populates="conversations")
     messages = relationship("Message", back_populates="conversation", order_by="Message.timestamp", cascade="all, delete-orphan")
 
+    __table_args__ = (
+        Index("unique_broker_conversation", "broker_id", "contact_id", unique=True),
+    )
+
 
 class Message(Base):
     __tablename__ = "messages"
 
     id = Column(Integer, primary_key=True, index=True)
+    broker_id = Column(Integer, nullable=True, index=True)
     conversation_id = Column(Integer, ForeignKey("conversations.id"), nullable=False, index=True)
     wamid = Column(String(100), unique=True, index=True, nullable=True)
     direction = Column(String(10), nullable=False)  # "inbound" or "outbound"
@@ -67,3 +78,19 @@ class CannedResponse(Base):
     title = Column(String(100), nullable=False)
     body = Column(Text, nullable=False)
     category = Column(String(50), default="General")
+
+
+class WhatsAppFlowConfig(Base):
+    __tablename__ = "whatsapp_flow_config"
+
+    id = Column(Integer, primary_key=True, index=True)
+    broker_routing_mode = Column(String(30), default="selected_broker")
+    selected_broker_id = Column(BigInteger, nullable=True)
+    allowed_sides = Column(String(20), default="BUY")
+    selected_ipo_ids = Column(JSON, nullable=True)
+    pricing_mode = Column(String(20), default="OPEN")
+    is_rate_editable = Column(Boolean, default=True)
+    fixed_rates = Column(JSON, nullable=True)
+    updated_by = Column(String(150), nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+

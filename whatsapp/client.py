@@ -323,41 +323,85 @@ def send_document_message(phone_number, media_id=None, image_url=None, caption=N
         )
     return res
 
-def send_ipo_flow_to_user(phone_number, log_to_fastapi=True):
+def send_ipo_flow_to_user(phone_number, log_to_fastapi=True, flow_id="1032833092921731", broker_id=None):
     """
-    Sends the WhatsApp Flow template to the user.
-    Critically, it injects the phone_number into the flow_token so that
-    when the user opens the flow, we know exactly who they are!
+    Sends the WhatsApp Flow to the user.
+    Attempts interactive flow first, and falls back to template if configured.
+    Critically, it injects the (broker_id:phone_number) into the flow_token so that
+    when the user opens the flow, we know exactly who their broker is!
     """
     url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
     headers = _get_api_headers("application/json")
-    
-    payload = {
+    clean_phone = phone_number.replace("+", "").replace(" ", "").replace("-", "")
+    token_val = f"{broker_id}:{clean_phone}" if broker_id else str(clean_phone)
+
+    # 1. Try sending interactive flow
+    interactive_payload = {
         "messaging_product": "whatsapp",
-        "to": phone_number,
-        "type": "template",
-        "template": {
-            "name": "place_ipo_order",  # <--- Make sure this matches your Meta Template Name!
-            "language": {"code": "en"},
-            "components": [
-                {
-                    "type": "button",
-                    "sub_type": "flow",
-                    "index": "0",
-                    "parameters": [
-                        {
-                            "type": "action",
-                            "action": {
-                                "flow_token": str(phone_number)  # <--- THE MAGIC STICKY NOTE!
-                            }
-                        }
-                    ]
+        "recipient_type": "individual",
+        "to": clean_phone,
+        "type": "interactive",
+        "interactive": {
+            "type": "flow",
+            "header": {
+                "type": "text",
+                "text": "IPO Utility"
+            },
+            "body": {
+                "text": "Tap the button below to view active IPOs and place your order."
+            },
+            "footer": {
+                "text": "Instant Order Entry"
+            },
+            "action": {
+                "name": "flow",
+                "parameters": {
+                    "mode": "draft",
+                    "flow_message_version": "3",
+                    "flow_token": token_val,
+                    "flow_id": str(flow_id),
+                    "flow_cta": "Place IPO Order",
+                    "flow_action": "navigate",
+                    "flow_action_payload": {
+                        "screen": "START"
+                    }
                 }
-            ]
+            }
         }
     }
     
-    res = requests.post(url, headers=headers, json=payload, timeout=15)
+    res = requests.post(url, headers=headers, json=interactive_payload, timeout=15)
+
+    # 2. Fallback to template if interactive message was rejected (e.g. outside 24h window)
+    if not res.ok:
+        logger.info(f"Interactive flow rejected ({res.status_code}: {res.text}). Trying template 'place_ipo_order'...")
+        template_payload = {
+            "messaging_product": "whatsapp",
+            "to": clean_phone,
+            "type": "template",
+            "template": {
+                "name": "place_ipo_order",
+                "language": {"code": "en"},
+                "components": [
+                    {
+                        "type": "button",
+                        "sub_type": "flow",
+                        "index": "0",
+                        "parameters": [
+                            {
+                                "type": "action",
+                                "action": {
+                                    "flow_token": token_val
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+        res_tpl = requests.post(url, headers=headers, json=template_payload, timeout=15)
+        if res_tpl.ok:
+            res = res_tpl
     
     if res.ok and log_to_fastapi:
         try:
@@ -365,9 +409,9 @@ def send_ipo_flow_to_user(phone_number, log_to_fastapi=True):
         except Exception:
             wamid = None
         _log_outbound_to_fastapi(
-            phone_number=phone_number,
+            phone_number=clean_phone,
             text="IPO Order Form (Flow)",
-            msg_type="template",
+            msg_type="interactive",
             wamid=wamid
         )
     return res

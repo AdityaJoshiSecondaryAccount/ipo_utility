@@ -17,30 +17,44 @@ async def get_or_create_contact_and_conversation(session: AsyncSession, phone: s
     # Find contact
     clean_phone = phone.replace("+", "").replace(" ", "").replace("-", "")
     
-    # Try looking up group name from IPO Utility database
+    # Try looking up group name and owner broker from IPO Utility database
     group_name = None
+    broker_id = None
     try:
         clean_digits = clean_phone[-10:]
         group_stmt = text(
-            "SELECT GroupName FROM home_groupdetail "
+            "SELECT user_id, GroupName FROM home_groupdetail "
             "WHERE REPLACE(REPLACE(MobileNo, ' ', ''), '-', '') LIKE :phone_pat AND Active = 1 "
             "ORDER BY id DESC LIMIT 1"
         )
         g_res = await session.execute(group_stmt, {"phone_pat": f"%{clean_digits}%"})
-        g_name = g_res.scalar_one_or_none()
-        if g_name and g_name.strip():
-            group_name = g_name.strip()
+        g_row = g_res.fetchone()
+        if g_row:
+            broker_id = g_row[0]
+            if g_row[1] and g_row[1].strip():
+                group_name = g_row[1].strip()
     except Exception as e:
         logger.warning(f"Failed to lookup GroupDetail name for incoming {clean_phone}: {e}")
 
+    # Fallback to configured target broker from whatsapp_flow_config if client has no specific broker
+    if not broker_id:
+        try:
+            cfg_res = await session.execute(text("SELECT selected_broker_id FROM whatsapp_flow_config WHERE id = 1"))
+            broker_id = cfg_res.scalar_one_or_none()
+        except Exception:
+            pass
+    if not broker_id:
+        broker_id = 1
+
     display_name = group_name or name or f"+{clean_phone}"
 
-    stmt = select(Contact).where(Contact.phone_number == clean_phone)
+    stmt = select(Contact).where(Contact.broker_id == broker_id, Contact.phone_number == clean_phone)
     result = await session.execute(stmt)
     contact = result.scalar_one_or_none()
 
     if not contact:
         contact = Contact(
+            broker_id=broker_id,
             phone_number=clean_phone,
             name=display_name,
             wa_profile_name=name
@@ -59,13 +73,13 @@ async def get_or_create_contact_and_conversation(session: AsyncSession, phone: s
         if not contact.name or contact.name.startswith("+") or contact.name == clean_phone:
             contact.name = group_name or name or f"+{clean_phone}"
 
-    # Find conversation
-    stmt = select(Conversation).where(Conversation.contact_id == contact.id)
+    # Find conversation scoped by broker_id and contact_id
+    stmt = select(Conversation).where(Conversation.broker_id == broker_id, Conversation.contact_id == contact.id)
     result = await session.execute(stmt)
     conv = result.scalar_one_or_none()
 
     if not conv:
-        conv = Conversation(contact_id=contact.id)
+        conv = Conversation(broker_id=broker_id, contact_id=contact.id)
         session.add(conv)
         await session.flush()
 
@@ -150,14 +164,14 @@ async def process_webhook_payload(payload: dict, session: AsyncSession):
                                     msg.error_message = errors[0].get("message", "Delivery failed")
                             await session.commit()
                             
-                            # Broadcast update to UI
+                            # Broadcast update to UI (isolated to owning broker)
                             await manager.broadcast("MESSAGE_STATUS_UPDATE", {
                                 "message_id": msg.id,
                                 "conversation_id": msg.conversation_id,
                                 "wamid": wamid,
                                 "status": status_val,
                                 "error_message": msg.error_message
-                            })
+                            }, broker_id=msg.broker_id)
 
                 # 2. Process Incoming Messages
                 messages = value.get("messages", [])
@@ -274,6 +288,7 @@ async def process_webhook_payload(payload: dict, session: AsyncSession):
                     # Insert message
                     new_msg = Message(
                         conversation_id=conv.id,
+                        broker_id=conv.broker_id,
                         wamid=msg_id,
                         direction="inbound",
                         message_type=msg_type,
@@ -299,7 +314,7 @@ async def process_webhook_payload(payload: dict, session: AsyncSession):
                     await session.refresh(conv)
                     await session.refresh(contact)
 
-                    # Realtime Broadcast to Frontend
+                    # Realtime Broadcast to Frontend (isolated to owning broker)
                     await manager.broadcast("NEW_MESSAGE", {
                         "message": {
                             "id": new_msg.id,
@@ -328,7 +343,7 @@ async def process_webhook_payload(payload: dict, session: AsyncSession):
                             "last_inbound_time": conv.last_inbound_time.isoformat() if conv.last_inbound_time else None,
                             "is_window_open": True
                         }
-                    })
+                    }, broker_id=conv.broker_id)
 
                     # If customer clicked button or typed order/status inquiry, forward to Django
                     if _is_django_trigger(button_payload, body_text):

@@ -26,6 +26,7 @@ from .client import (
     send_document_message,
     send_order_confirmation,
     send_text_message,
+    send_ipo_flow_to_user,
     upload_media,
     _log_outbound_to_fastapi,
 )
@@ -307,8 +308,11 @@ def _extract_button_payload(msg):
     return (payload or "").strip(), (text or "").strip()
 
 
-def _is_ipo_flow_action(msg_type, text):
-    if msg_type == "text" and text and text.strip().upper() == "IPO":
+def _is_ipo_flow_action(msg_type, text, payload=""):
+    clean_text = (text or "").strip().upper()
+    clean_payload = (payload or "").strip().upper()
+    triggers = ("IPO", "FLOW", "APPLY", "PLACE ORDER", "APPLY IPO", "BUY IPO")
+    if clean_text in triggers or clean_payload in triggers:
         return True
     return False
 
@@ -399,6 +403,21 @@ def webhook(request):
 
                     print(f"[WA Webhook] Message received from {sender_raw} ({sender_clean}) | type='{msg_type}' | payload='{payload}' | text='{text}'")
 
+                    # 1. Check if customer triggered IPO Flow
+                    if _is_ipo_flow_action(msg_type, text, payload):
+                        print(f"[WA Webhook] Triggered IPO Flow for {sender_raw} ({sender_clean}). Sending Flow...")
+                        try:
+                            # Resolve matching broker from customer's group
+                            sender_groups = get_groups_by_phone(sender_clean)
+                            matched_broker_id = sender_groups.first().user_id if sender_groups.exists() else None
+                            flow_res = send_ipo_flow_to_user(sender_raw, broker_id=matched_broker_id)
+                            print(f"[WA Webhook Flow Sent]: status={flow_res.status_code}, response={getattr(flow_res, 'text', '')}")
+                        except Exception as e:
+                            print(f"[WA Webhook Error] Failed to send IPO Flow: {e}")
+                            traceback.print_exc()
+                        continue
+
+                    # 2. Check if customer triggered View Orders action
                     if not _is_view_orders_action(msg_type, payload, text):
                         print(f"[WA Webhook] Message is not a button click or orders action.")
                         continue
@@ -560,6 +579,9 @@ def flow_data_endpoint(request):
         "initial_vector": "..."
     }
     """
+    if request.method == "GET":
+        return JsonResponse({"status": "active", "service": "WhatsApp Flow Endpoint"})
+
     if request.method != "POST":
         return HttpResponse("Method Not Allowed", status=405)
 
