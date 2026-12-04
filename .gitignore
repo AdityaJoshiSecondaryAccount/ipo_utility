@@ -125,3 +125,7 @@ playwright/.auth/
 
 /migrations
 home/migrations/
+
+/misc
+IMPORTANT_DOCS/
+misc/

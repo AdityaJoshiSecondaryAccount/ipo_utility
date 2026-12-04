@@ -1,0 +1,1052 @@
+{% extends 'basic.html' %}
+
+{% block title %}Broker Tools - IPO Utility{% endblock %}
+
+{% block css %}
+<style>
+  body {
+    background-color: #f3f6fb !important;
+    color: #0f172a;
+  }
+  .bt-page {
+    padding: 72px 32px 56px;
+    max-width: 100%;
+    margin: 0 auto;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  .bt-top-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .bt-title-wrap h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    color: #0f172a;
+    letter-spacing: -0.3px;
+  }
+  .bt-title-wrap p {
+    margin: 4px 0 0;
+    font-size: 13.5px;
+    color: #64748b;
+  }
+  .bt-tabs {
+    display: inline-flex;
+    background: #e2e8f0;
+    padding: 4px;
+    border-radius: 10px;
+    gap: 4px;
+    margin-bottom: 22px;
+    flex-wrap: wrap;
+  }
+  .bt-tab-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    padding: 8px 16px;
+    border-radius: 7px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .bt-tab-btn:hover {
+    color: #0f172a;
+  }
+  .bt-tab-btn.active {
+    background: #ffffff;
+    color: #1d4ed8;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+  }
+  .bt-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 22px 24px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  }
+  .bt-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .bt-card-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .bt-card-sub {
+    margin: 3px 0 0;
+    font-size: 13px;
+    color: #64748b;
+  }
+  .bt-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 14px;
+  }
+  .bt-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+  }
+  .bt-choice {
+    border: 1.5px solid #e2e8f0;
+    background: #f8fafc;
+    border-radius: 10px;
+    padding: 13px 15px;
+    cursor: pointer;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 0;
+    transition: all 0.15s ease;
+  }
+  .bt-choice:hover {
+    border-color: #cbd5e1;
+    background: #ffffff;
+  }
+  .bt-choice.selected {
+    border-color: #2563eb;
+    background: #eff6ff;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.08);
+  }
+  .bt-choice strong {
+    display: block;
+    font-size: 13.5px;
+    color: #0f172a;
+    font-weight: 600;
+  }
+  .bt-choice small {
+    display: block;
+    font-size: 12px;
+    color: #64748b;
+    margin-top: 2px;
+  }
+  .bt-label {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #334155;
+    margin-bottom: 6px;
+  }
+  .bt-input, .bt-select, .bt-textarea {
+    width: 100%;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #0f172a;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 13.5px;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .bt-input:focus, .bt-select:focus, .bt-textarea:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  }
+  .bt-btn-primary {
+    background: linear-gradient(135deg, #2563eb, #1d4ed8);
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 18px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+    transition: transform 0.1s, opacity 0.15s;
+  }
+  .bt-btn-primary:hover {
+    opacity: 0.94;
+  }
+  .bt-btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .bt-btn-secondary {
+    background: #ffffff;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 7px 13px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .bt-btn-secondary:hover {
+    background: #f8fafc;
+    border-color: #94a3b8;
+  }
+  .bt-btn-danger {
+    background: #fff1f2;
+    color: #be123c;
+    border: 1px solid #fecdd3;
+    border-radius: 4px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .bt-subpanel {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 18px;
+    margin-top: 16px;
+  }
+  .bt-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .bt-table th {
+    text-align: left;
+    padding: 10px 8px;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    border-bottom: 2px solid #e2e8f0;
+    background: #f8fafc;
+    white-space: nowrap;
+  }
+  .bt-table td {
+    padding: 9px 8px;
+    border-bottom: 1px solid #f1f5f9;
+    vertical-align: middle;
+    color: #1e293b;
+  }
+  .bt-table tbody tr:hover {
+    background: #f8fafc;
+  }
+  .bt-badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .bt-badge-buy { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+  .bt-badge-sell { background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; }
+  .bt-badge-active { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; cursor: pointer; }
+  .bt-badge-paused { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; cursor: pointer; }
+  .bt-list-box {
+    max-height: 270px;
+    overflow-y: auto;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+    padding: 8px;
+  }
+  .bt-group-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    border: 1px solid transparent;
+    background: #ffffff;
+    margin-bottom: 6px;
+  }
+  .bt-group-item:hover { border-color: #cbd5e1; }
+  .bt-group-item.selected { background: #eff6ff; border-color: #2563eb; }
+  .bt-toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    padding: 11px 18px;
+    border-radius: 10px;
+    background: #0f172a;
+    color: #ffffff;
+    font-weight: 600;
+    font-size: 13.5px;
+    z-index: 9999;
+    display: none;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
+  }
+  .bt-hidden { display: none !important; }
+  .bt-prem-tip {
+    position: relative;
+  }
+  .bt-prem-tip::after {
+    content: "Subject To - Premium";
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: #0f172a;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 8px;
+    border-radius: 4px;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
+    z-index: 20;
+  }
+  .bt-prem-tip:hover::after {
+    opacity: 1;
+  }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="bt-page">
+  <div class="bt-top-bar">
+    <div class="bt-title-wrap">
+      <h1>Broker Tools</h1>
+      <p>Manage order routing, per-IPO BUY/SELL rate locks, inventory caps, and client broadcasts</p>
+    </div>
+    <button type="button" class="bt-btn-primary" id="btn-save-config" onclick="saveFlowConfig()">
+      <span>Save Settings</span>
+    </button>
+  </div>
+
+  <div class="bt-tabs">
+    <button type="button" class="bt-tab-btn active" data-tab="flow" onclick="switchTab('flow')">Flow Rules &amp; Pricing</button>
+    <button type="button" class="bt-tab-btn" data-tab="templates" onclick="switchTab('templates')">Templates &amp; Broadcast</button>
+  </div>
+
+  <!-- TAB 1: FLOW RULES & PRICING -->
+  <section id="tab-flow">
+    <div class="bt-card">
+      <div class="bt-card-head" style="margin-bottom:0;">
+        <div>
+          <h3 class="bt-card-title">1. Target Broker</h3>
+          <p class="bt-card-sub">Locked to the currently logged-in broker account (cannot be changed).</p>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; padding:8px 14px; border-radius:4px; font-size:13.5px; font-weight:700;">
+          <span>{{ request.user.username }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="bt-card">
+      <div class="bt-card-head">
+        <div>
+          <h3 class="bt-card-title">2. Pricing &amp; Rate Locking Controls</h3>
+          <p class="bt-card-sub">Lock bidding rates with per-IPO inventory caps or allow open client bidding.</p>
+        </div>
+      </div>
+      <div class="bt-grid-2">
+        <label class="bt-choice" id="choice-pricing-OPEN" onclick="setPricingMode('OPEN')">
+          <input type="radio" name="pricing_mode" value="OPEN" style="margin-top:3px;">
+          <div>
+            <strong>Open Bidding (Client Enters Rate)</strong>
+            <small>Clients type their own Kostak or Subject To rate</small>
+          </div>
+        </label>
+        <label class="bt-choice" id="choice-pricing-FIXED" onclick="setPricingMode('FIXED')">
+          <input type="radio" name="pricing_mode" value="FIXED" style="margin-top:3px;">
+          <div>
+            <strong>Fixed Price (Rate is Locked &amp; Read-Only)</strong>
+            <small>You set per-IPO BUY/SELL rates &amp; Qty; clients choose Quantity</small>
+          </div>
+        </label>
+      </div>
+
+      <!-- Open Mode Panel -->
+      <div id="open-quota-panel" class="bt-subpanel bt-hidden">
+        <label class="bt-label" for="total-lots">Application Quota &amp; Limit (Optional)</label>
+        <input type="number" id="total-lots" class="bt-input" style="max-width:280px;" placeholder="Leave blank for unlimited">
+        <div style="font-size:12px; color:#64748b; margin-top:6px;">
+          If set (e.g. 100), total open-bidding applications decrement automatically.
+        </div>
+      </div>
+
+      <!-- Fixed Mode Panel -->
+      <div id="fixed-matrix-panel" class="bt-hidden" style="margin-top:18px;">
+        <div class="bt-subpanel">
+          <div class="bt-card-head">
+            <div>
+              <h4 style="margin:0; font-size:15px; font-weight:700; color:#0f172a;">Set IPO Rates (BUY &amp; SELL Matrix)</h4>
+              <p class="bt-card-sub">Layout modeled after Buy/Sell order entry. Tick <strong>Subject To - Premium</strong> beside Max QTY to mark per-share/GMP Subject To rates.</p>
+            </div>
+            <button type="button" class="bt-btn-primary" id="btn-save-matrix" onclick="saveCampaignMatrix()">
+              <span>Save IPO Rates</span>
+            </button>
+          </div>
+
+          <div class="bt-grid-2" style="margin-bottom:14px;">
+            <div>
+              <label class="bt-label" for="matrix-ipo-id">Select IPO</label>
+              <select id="matrix-ipo-id" class="bt-select" onchange="prefillMatrixForSelectedIpo()"></select>
+            </div>
+            <div>
+              <label class="bt-label" for="matrix-expires-at">Valid Until (Optional Expiry)</label>
+              <input type="datetime-local" id="matrix-expires-at" class="bt-input">
+            </div>
+          </div>
+
+          <div id="matrix-buysell-grid"></div>
+        </div>
+
+        <div class="bt-subpanel">
+          <div class="bt-card-head">
+            <div>
+              <h4 style="margin:0; font-size:15px; font-weight:700; color:#0f172a;">Rate Dashboard (<span id="rate-count">0</span>)</h4>
+              <p class="bt-card-sub">Click Active/Paused to toggle, or Edit/Delete any rule.</p>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input type="text" id="rate-filter" class="bt-input" style="width:220px;" placeholder="Filter by IPO, BUY/SELL..." oninput="renderRatesTable()">
+              <button type="button" class="bt-btn-secondary" onclick="loadCampaignRates()">Refresh</button>
+            </div>
+          </div>
+
+          <div style="overflow-x:auto; background:#fff; border:1px solid #e2e8f0; border-radius:10px;">
+            <table class="bt-table">
+              <thead>
+                <tr>
+                  <th>IPO</th>
+                  <th>Side</th>
+                  <th>Category</th>
+                  <th>Tier</th>
+                  <th>Rate</th>
+                  <th>Max QTY</th>
+                  <th>Strike / Method</th>
+                  <th>Valid Until</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="rates-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: TEMPLATES & BROADCAST -->
+  <section id="tab-templates" class="bt-hidden">
+    <div id="broadcast-result-banner" class="bt-card bt-hidden"></div>
+    <div class="bt-grid-2">
+      <div class="bt-card">
+        <h3 class="bt-card-title">1. Message &amp; Template Content</h3>
+        <p class="bt-card-sub" style="margin-bottom:14px;">Select the Meta Flow and template copy for your broadcast.</p>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div>
+            <label class="bt-label" for="bc-template">Template Name</label>
+            <input type="text" id="bc-template" class="bt-input" value="ipo_order_flow_v2">
+          </div>
+          <div>
+            <label class="bt-label" for="bc-flow-select">WhatsApp Flow ID</label>
+            <select id="bc-flow-select" class="bt-select" onchange="document.getElementById('bc-flow-id').value = this.value">
+              <option value="1032833092921731">Default Flow (1032833092921731)</option>
+            </select>
+            <input type="text" id="bc-flow-id" class="bt-input" style="margin-top:6px;" value="1032833092921731" placeholder="Flow ID">
+          </div>
+          <div>
+            <label class="bt-label" for="bc-header">Header Text (Optional)</label>
+            <input type="text" id="bc-header" class="bt-input" placeholder="e.g. BCCL - BUY ORDER OPEN">
+          </div>
+          <div>
+            <label class="bt-label" for="bc-body">Body Text</label>
+            <textarea id="bc-body" class="bt-textarea" rows="3" placeholder="Tap the button below to place your IPO order..."></textarea>
+          </div>
+          <div>
+            <label class="bt-label" for="bc-cta">CTA Button Label</label>
+            <input type="text" id="bc-cta" class="bt-input" value="Place IPO Order">
+          </div>
+        </div>
+      </div>
+
+      <div class="bt-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <div>
+            <h3 class="bt-card-title">2. Select Target Broker Groups</h3>
+            <p class="bt-card-sub">Choose which groups receive this broadcast.</p>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="bt-btn-secondary" onclick="selectAllGroups(true)">Select All</button>
+            <button type="button" class="bt-btn-secondary" onclick="selectAllGroups(false)">Clear</button>
+          </div>
+        </div>
+        <input type="text" id="group-search" class="bt-input" style="margin-bottom:10px;" placeholder="Search group name or phone..." oninput="renderGroupsList()">
+        <div id="groups-list" class="bt-list-box"></div>
+        <div style="margin-top:14px; display:flex; justify-content:flex-end;">
+          <button type="button" class="bt-btn-primary" id="btn-launch-bc" onclick="launchBroadcast()">
+            <span id="bc-btn-label">Launch Broadcast (0 Groups)</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<div id="bt-toast" class="bt-toast"></div>
+
+<script>
+const API_BASE = "{{ chat_api_base|escapejs }}";
+const INITIAL_DATA = {{ initial_data_json|safe }};
+
+function getCookie(name) {
+  const v = document.cookie.match('(^|;)\\s*' + name + '\\s*=\\s*([^;]+)');
+  return v ? v.pop() : '';
+}
+const CSRF_TOKEN = getCookie('csrftoken');
+
+const MATRIX_CATEGORIES = [
+  { key: 'RETAIL_KOSTAK', label: 'Retail - Kostak', category: 'Kostak', investor: 'RETAIL', hasStrike: false, hasPremTick: false },
+  { key: 'RETAIL_SUBJ',   label: 'Retail - Subject To', category: 'Subject To', investor: 'RETAIL', hasStrike: false, hasPremTick: true },
+  { key: 'SHNI_KOSTAK',   label: 'sHNI - Kostak', category: 'Kostak', investor: 'SHNI', hasStrike: false, hasPremTick: false },
+  { key: 'SHNI_SUBJ',     label: 'sHNI - Subject To', category: 'Subject To', investor: 'SHNI', hasStrike: false, hasPremTick: true },
+  { key: 'BHNI_KOSTAK',   label: 'BHNI - Kostak', category: 'Kostak', investor: 'BHNI', hasStrike: false, hasPremTick: false },
+  { key: 'BHNI_SUBJ',     label: 'BHNI - Subject To', category: 'Subject To', investor: 'BHNI', hasStrike: false, hasPremTick: true },
+  { key: 'PREMIUM',       label: 'Premium', category: 'Premium', investor: 'PREMIUM', hasStrike: false, hasPremTick: false },
+  { key: 'CALL',          label: 'Call Option', category: 'CALL', investor: 'OPTIONS', hasStrike: true, hasPremTick: false },
+  { key: 'PUT',           label: 'Put Option', category: 'PUT', investor: 'OPTIONS', hasStrike: true, hasPremTick: false },
+];
+
+const LOGGED_IN_BROKER_ID = {{ request.user.id }};
+
+let state = {
+  routingMode: 'selected_broker',
+  selectedBrokerId: LOGGED_IN_BROKER_ID,
+  allowedSides: INITIAL_DATA.config.allowed_sides || 'BOTH',
+  pricingMode: INITIAL_DATA.config.pricing_mode || 'FIXED',
+  totalLots: INITIAL_DATA.config.total_lots ?? '',
+  selectedIpoIds: INITIAL_DATA.config.visible_ipo_ids || [],
+  fixedRates: INITIAL_DATA.config.fixed_rates || {},
+  brokers: INITIAL_DATA.brokers || [],
+  ipos: INITIAL_DATA.available_ipos || [],
+  rates: INITIAL_DATA.rates || [],
+  editingId: null,
+  groups: INITIAL_DATA.groups || [],
+  selectedGroupIds: new Set(),
+};
+
+function showToast(msg, isError) {
+  const el = document.getElementById('bt-toast');
+  el.textContent = msg;
+  el.style.background = isError ? '#be123c' : '#0f172a';
+  el.style.display = 'block';
+  setTimeout(() => { el.style.display = 'none'; }, 3000);
+}
+
+function escHtml(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function switchTab(tab) {
+  ['flow', 'templates'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('bt-hidden', t !== tab);
+    document.querySelector(`.bt-tab-btn[data-tab="${t}"]`).classList.toggle('active', t === tab);
+  });
+  if (tab === 'templates') {
+    renderGroupsList();
+    loadFlowsList();
+  }
+}
+
+function setRoutingMode(mode) {
+  state.routingMode = 'selected_broker';
+}
+
+function setPricingMode(mode) {
+  state.pricingMode = mode;
+  ['OPEN', 'FIXED'].forEach(m => {
+    document.getElementById('choice-pricing-' + m).classList.toggle('selected', m === mode);
+  });
+  document.querySelector(`input[name="pricing_mode"][value="${mode}"]`).checked = true;
+  document.getElementById('open-quota-panel').classList.toggle('bt-hidden', mode !== 'OPEN');
+  document.getElementById('fixed-matrix-panel').classList.toggle('bt-hidden', mode !== 'FIXED');
+}
+
+function toggleSubjPremPlaceholder(rateInputId, checkboxEl) {
+  const inp = document.getElementById(rateInputId);
+  if (inp) {
+    inp.placeholder = checkboxEl.checked ? 'Price per Share' : 'Price per PAN';
+  }
+}
+
+function _renderSideBlock(side) {
+  const isBuy = side === 'BUY';
+  const sideLower = isBuy ? 'buy' : 'sell';
+  const sideTitle = isBuy ? 'BUY Order Rates' : 'SELL Order Rates';
+  const rateLbl = isBuy ? 'BUY Fix Rate (₹)' : 'SELL Fix Rate (₹)';
+  const qtyLbl = isBuy ? 'BUY Max QTY' : 'SELL Max QTY';
+  const accent = isBuy ? '#047857' : '#be123c';
+  const headerBg = isBuy ? '#ecfdf5' : '#fff1f2';
+  const headerBorder = isBuy ? '#a7f3d0' : '#fecdd3';
+
+  const tiers = [
+    { name: 'Retail (< 15,000)', kKey: 'RETAIL_KOSTAK', sKey: 'RETAIL_SUBJ' },
+    { name: 'sHNI (> 2 Lakhs)',  kKey: 'SHNI_KOSTAK',   sKey: 'SHNI_SUBJ' },
+    { name: 'BHNI (> 10 Lakhs)', kKey: 'BHNI_KOSTAK',   sKey: 'BHNI_SUBJ' },
+  ];
+
+  const kostakCols = tiers.map(t => `
+    <div style="border-right:1px solid #e2e8f0; padding:14px 16px;">
+      <div style="font-size:12px; font-weight:700; color:#334155; margin-bottom:8px;">${t.name}</div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div>
+          <label style="font-size:11.5px; color:#64748b; display:block; margin-bottom:4px;">${qtyLbl}</label>
+          <input type="number" class="bt-input" id="m_${t.kKey}_${sideLower}_pool" placeholder="Max QTY" min="0">
+        </div>
+        <div>
+          <label style="font-size:11.5px; color:#64748b; display:block; margin-bottom:4px;">${rateLbl}</label>
+          <input type="number" class="bt-input" id="m_${t.kKey}_${sideLower}_rate" placeholder="Price per PAN">
+        </div>
+      </div>
+    </div>
+  `).join('');
+
+  const subjCols = tiers.map(t => `
+    <div style="border-right:1px solid #e2e8f0; padding:14px 16px;">
+      <div style="font-size:12px; font-weight:700; color:#334155; margin-bottom:8px;">${t.name}</div>
+      <div style="display:grid; grid-template-columns:1fr 1.15fr auto; gap:10px; align-items:end;">
+        <div>
+          <label style="font-size:11.5px; color:#64748b; display:block; margin-bottom:4px;">${qtyLbl}</label>
+          <input type="number" class="bt-input" id="m_${t.sKey}_${sideLower}_pool" placeholder="Max QTY" min="0">
+        </div>
+        <div>
+          <label style="font-size:11.5px; color:#64748b; display:block; margin-bottom:4px;">${rateLbl}</label>
+          <input type="number" class="bt-input" id="m_${t.sKey}_${sideLower}_rate" placeholder="Price per PAN">
+        </div>
+        <label class="bt-prem-tip" style="cursor:pointer; display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:700; color:${accent}; margin:0; padding:8px 10px; border:1px solid #cbd5e1; border-radius:4px; background:#f8fafc; white-space:nowrap;"
+               title="Subject To - Premium">
+          <input type="checkbox" id="m_${t.sKey}_${sideLower}_prem"
+                 onchange="toggleSubjPremPlaceholder('m_${t.sKey}_${sideLower}_rate', this)">
+          <span>Premium</span>
+        </label>
+      </div>
+    </div>
+  `).join('');
+
+  return `
+    <div style="background:#fff; border:1px solid #cbd5e1; border-radius:8px; overflow:hidden; margin-bottom:18px;">
+      <div style="background:${headerBg}; border-bottom:1px solid ${headerBorder}; padding:10px 16px; font-size:14px; font-weight:700; color:${accent};">
+        ${sideTitle}
+      </div>
+      <div style="display:grid; grid-template-columns:125px repeat(3, 1fr); border-bottom:1px solid #e2e8f0;">
+        <div style="background:#f8fafc; border-right:1px solid #e2e8f0; padding:14px 16px; display:flex; align-items:center; font-weight:700; font-size:13.5px; color:#0f172a;">
+          Kostak
+        </div>
+        ${kostakCols}
+      </div>
+      <div style="display:grid; grid-template-columns:125px repeat(3, 1fr);">
+        <div style="background:#f8fafc; border-right:1px solid #e2e8f0; padding:14px 16px; display:flex; flex-direction:column; justify-content:center; font-weight:700; font-size:13.5px; color:#0f172a;">
+          <span>Subject To</span>
+          <small style="font-weight:500; font-size:11px; color:#64748b; margin-top:3px;">Tick Premium for per-share GMP</small>
+        </div>
+        ${subjCols}
+      </div>
+    </div>
+  `;
+}
+
+function renderMatrixRows() {
+  const container = document.getElementById('matrix-buysell-grid');
+  const extras = [
+    { key: 'PREMIUM', label: 'Premium', hasStrike: false },
+    { key: 'CALL',    label: 'Call Option', hasStrike: true },
+    { key: 'PUT',     label: 'Put Option', hasStrike: true },
+  ];
+  const extrasRows = extras.map(c => `
+    <tr>
+      <td style="font-weight:600; color:#0f172a; white-space:nowrap;">${escHtml(c.label)}</td>
+      <td><input type="number" class="bt-input" id="m_${c.key}_buy_rate" placeholder="₹" style="width:105px;"></td>
+      <td><input type="number" class="bt-input" id="m_${c.key}_buy_pool" placeholder="Max QTY" style="width:95px;"></td>
+      <td><input type="number" class="bt-input" id="m_${c.key}_sell_rate" placeholder="₹" style="width:105px;"></td>
+      <td><input type="number" class="bt-input" id="m_${c.key}_sell_pool" placeholder="Max QTY" style="width:95px;"></td>
+      <td>${c.hasStrike ? `<input type="text" class="bt-input" id="m_${c.key}_strike" placeholder="Strike e.g. 120" style="width:120px;">` : '<span style="color:#94a3b8;">—</span>'}</td>
+    </tr>
+  `).join('');
+
+  container.innerHTML = _renderSideBlock('BUY') + _renderSideBlock('SELL') + `
+    <div style="background:#fff; border:1px solid #cbd5e1; border-radius:8px; overflow-x:auto;">
+      <table class="bt-table">
+        <thead>
+          <tr>
+            <th>Premium / Options</th>
+            <th style="color:#047857;">BUY Fix Rate (₹)</th>
+            <th style="color:#047857;">BUY Max QTY</th>
+            <th style="color:#be123c;">SELL Fix Rate (₹)</th>
+            <th style="color:#be123c;">SELL Max QTY</th>
+            <th>Strike Price</th>
+          </tr>
+        </thead>
+        <tbody>${extrasRows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function hydrateInitialState() {
+  const ipoSel = document.getElementById('matrix-ipo-id');
+  ipoSel.innerHTML = state.ipos.map(i =>
+    `<option value="${i.id}">${escHtml(i.name)}</option>`
+  ).join('');
+
+  document.getElementById('total-lots').value = state.totalLots === null ? '' : state.totalLots;
+  setPricingMode(state.pricingMode);
+
+  // Ensure rates & groups match the logged-in broker
+  if (INITIAL_DATA.config.selected_broker_id !== LOGGED_IN_BROKER_ID) {
+    await loadCampaignRates();
+    const gRes = await fetch(`/broker-tools/api/groups/?broker_id=${LOGGED_IN_BROKER_ID}`);
+    if (gRes.ok) {
+      const gd = await gRes.json();
+      state.groups = gd.groups || [];
+    }
+  } else {
+    renderRatesTable();
+    prefillMatrixForSelectedIpo();
+  }
+}
+
+function prefillMatrixForSelectedIpo() {
+  renderMatrixRows();
+  const ipoId = parseInt(document.getElementById('matrix-ipo-id').value, 10);
+  if (!ipoId) return;
+  const matching = state.rates.filter(r => Number(r.ipo_id) === ipoId);
+  let latestExp = '';
+  matching.forEach(r => {
+    if (r.expires_at && !latestExp) {
+      latestExp = String(r.expires_at).slice(0, 16);
+    }
+    const cat = MATRIX_CATEGORIES.find(
+      c => c.category === r.order_category && c.investor === r.investor_type
+    );
+    if (!cat) return;
+    const sideLower = r.order_type === 'SELL' ? 'sell' : 'buy';
+    const rateEl = document.getElementById(`m_${cat.key}_${sideLower}_rate`);
+    const poolEl = document.getElementById(`m_${cat.key}_${sideLower}_pool`);
+    if (rateEl) rateEl.value = r.rate || '';
+    if (poolEl) poolEl.value = r.pool_qty ?? '';
+    if (cat.hasPremTick) {
+      const premEl = document.getElementById(`m_${cat.key}_${sideLower}_prem`);
+      if (premEl) {
+        premEl.checked = String(r.strike_price || '').toLowerCase() === 'premium';
+        toggleSubjPremPlaceholder(`m_${cat.key}_${sideLower}_rate`, premEl);
+      }
+    }
+    if (cat.hasStrike && r.strike_price) {
+      const stEl = document.getElementById(`m_${cat.key}_strike`);
+      if (stEl) stEl.value = r.strike_price;
+    }
+  });
+  const expInput = document.getElementById('matrix-expires-at');
+  if (expInput) expInput.value = latestExp;
+}
+
+async function saveFlowConfig() {
+  const btn = document.getElementById('btn-save-config');
+  btn.disabled = true;
+  try {
+    const lotsRaw = document.getElementById('total-lots').value.trim();
+    const res = await fetch('/broker-tools/api/flow-config/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+      body: JSON.stringify({
+        broker_routing_mode: 'selected_broker',
+        selected_broker_id: LOGGED_IN_BROKER_ID,
+        allowed_sides: 'BOTH',
+        pricing_mode: state.pricingMode,
+        total_lots: lotsRaw ? parseInt(lotsRaw, 10) : null,
+        visible_ipo_ids: state.selectedIpoIds,
+        fixed_rates: state.fixedRates,
+      }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    showToast('Settings saved successfully');
+  } catch (err) {
+    showToast('Save failed: ' + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadCampaignRates() {
+  const res = await fetch(`/broker-tools/api/rates/?broker_id=${state.selectedBrokerId || 1}`);
+  if (!res.ok) return;
+  const data = await res.json();
+  state.rates = data.rates || [];
+  if (data.available_ipos) {
+    state.ipos = data.available_ipos;
+    document.getElementById('matrix-ipo-id').innerHTML = state.ipos.map(i =>
+      `<option value="${i.id}">${escHtml(i.name)}</option>`
+    ).join('');
+  }
+  renderRatesTable();
+  prefillMatrixForSelectedIpo();
+}
+
+async function saveCampaignMatrix() {
+  const ipoSel = document.getElementById('matrix-ipo-id');
+  const ipoId = parseInt(ipoSel.value, 10);
+  if (!ipoId) { showToast('Select an IPO first', true); return; }
+  const ipoName = ipoSel.options[ipoSel.selectedIndex]?.text || '';
+  const expiresAt = document.getElementById('matrix-expires-at').value || null;
+
+  const rows = [];
+  MATRIX_CATEGORIES.forEach(c => {
+    const bRate = parseFloat(document.getElementById(`m_${c.key}_buy_rate`).value || 0);
+    const bPool = parseFloat(document.getElementById(`m_${c.key}_buy_pool`).value || 0);
+    const sRate = parseFloat(document.getElementById(`m_${c.key}_sell_rate`).value || 0);
+    const sPool = parseFloat(document.getElementById(`m_${c.key}_sell_pool`).value || 0);
+    const strikeInput = c.hasStrike ? (document.getElementById(`m_${c.key}_strike`).value || '').trim() : '';
+
+    if (bRate > 0) {
+      const bPrem = c.hasPremTick && document.getElementById(`m_${c.key}_buy_prem`).checked;
+      rows.push({
+        order_type: 'BUY',
+        order_category: c.category,
+        investor_type: c.investor,
+        rate: bRate,
+        pool_qty: bPool,
+        strike_price: c.hasStrike ? (strikeInput || null) : (bPrem ? 'Premium' : null),
+        active: true,
+      });
+    }
+    if (sRate > 0) {
+      const sPrem = c.hasPremTick && document.getElementById(`m_${c.key}_sell_prem`).checked;
+      rows.push({
+        order_type: 'SELL',
+        order_category: c.category,
+        investor_type: c.investor,
+        rate: sRate,
+        pool_qty: sPool,
+        strike_price: c.hasStrike ? (strikeInput || null) : (sPrem ? 'Premium' : null),
+        active: true,
+      });
+    }
+  });
+
+  if (rows.length === 0) {
+    showToast('Enter at least one BUY or SELL rate to save.', true);
+    return;
+  }
+
+  const btn = document.getElementById('btn-save-matrix');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/broker-tools/api/rates/bulk/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+      body: JSON.stringify({
+        broker_id: state.selectedBrokerId || 1,
+        ipo_id: ipoId,
+        expires_at: expiresAt,
+        rows,
+      }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    showToast(`Saved ${rows.length} rate rule(s) for ${ipoName}`);
+    renderMatrixRows();
+    await loadCampaignRates();
+  } catch (err) {
+    showToast('Failed to save rates: ' + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderRatesTable() {
+  const filter = (document.getElementById('rate-filter').value || '').toLowerCase().trim();
+  const filtered = state.rates.filter(r =>
+    !filter ||
+    (r.ipo_name || '').toLowerCase().includes(filter) ||
+    (r.order_type || '').toLowerCase().includes(filter) ||
+    (r.order_category || '').toLowerCase().includes(filter) ||
+    (r.investor_type || '').toLowerCase().includes(filter)
+  );
+  document.getElementById('rate-count').textContent = filtered.length;
+  const tbody = document.getElementById('rates-tbody');
+  if (filtered.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center; color:#64748b; padding:24px;">No rate rules configured yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = filtered.map(r => {
+    const isEditing = state.editingId === r.id;
+    const expStr = r.expires_at ? escHtml(String(r.expires_at).replace('T', ' ').slice(0, 16)) : '—';
+    const sideBadge = r.order_type === 'BUY'
+      ? '<span class="bt-badge bt-badge-buy">BUY</span>'
+      : '<span class="bt-badge bt-badge-sell">SELL</span>';
+    const statusBadge = r.active
+      ? `<span class="bt-badge bt-badge-active" onclick="toggleRateActive(${r.id}, false)">Active</span>`
+      : `<span class="bt-badge bt-badge-paused" onclick="toggleRateActive(${r.id}, true)">Paused</span>`;
+
+    if (isEditing) {
+      return `
+        <tr>
+          <td><strong>${escHtml(r.ipo_name)}</strong></td>
+          <td>${sideBadge}</td>
+          <td>${escHtml(r.order_category)}</td>
+          <td>${escHtml(r.investor_type)}</td>
+          <td><input type="number" id="edit_rate_${r.id}" class="bt-input" style="width:90px;" value="${r.rate}"></td>
+          <td><input type="number" id="edit_pool_${r.id}" class="bt-input" style="width:80px;" value="${r.pool_qty}"></td>
+          <td>${escHtml(r.strike_price || '—')}</td>
+          <td style="font-size:12px; color:#64748b; white-space:nowrap;">${expStr}</td>
+          <td>${statusBadge}</td>
+          <td style="white-space:nowrap;">
+            <button type="button" class="bt-btn-primary" style="padding:4px 10px; font-size:12px;" onclick="saveEditRate(${r.id})">Save</button>
+            <button type="button" class="bt-btn-secondary" style="padding:4px 10px; font-size:12px;" onclick="state.editingId=null; renderRatesTable()">Cancel</button>
+          </td>
+        </tr>`;
+    }
+    return `
+      <tr>
+        <td><strong>${escHtml(r.ipo_name)}</strong></td>
+        <td>${sideBadge}</td>
+        <td>${escHtml(r.order_category)}</td>
+        <td>${escHtml(r.investor_type)}</td>
+        <td><strong>₹${r.rate}</strong></td>
+        <td>${r.pool_qty}</td>
+        <td>${escHtml(r.strike_price || '—')}</td>
+        <td style="font-size:12px; color:#64748b; white-space:nowrap;">${expStr}</td>
+        <td>${statusBadge}</td>
+        <td style="white-space:nowrap;">
+          <button type="button" class="bt-btn-secondary" style="padding:4px 10px; font-size:12px;" onclick="state.editingId=${r.id}; renderRatesTable()">Edit</button>
+          <button type="button" class="bt-btn-danger" onclick="deleteRate(${r.id})">Delete</button>
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+async function toggleRateActive(id, newActive) {
+  await fetch(`/broker-tools/api/rates/${id}/update/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+    body: JSON.stringify({ active: newActive }),
+  });
+  await loadCampaignRates();
+}
+
+async function saveEditRate(id) {
+  const rate = parseFloat(document.getElementById(`edit_rate_${id}`).value || 0);
+  const pool_qty = parseFloat(document.getElementById(`edit_pool_${id}`).value || 0);
+  await fetch(`/broker-tools/api/rates/${id}/update/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+    body: JSON.stringify({ rate, pool_qty }),
+  });
+  state.editingId = null;
+  showToast('Rule updated');
+  await loadCampaignRates();
+}
+
+async function deleteRate(id) {
+  if (!confirm('Delete this rate rule?')) return;
+  await fetch(`/broker-tools/api/rates/${id}/delete/`, {
+    method: 'POST',
+    headers: { 'X-CSRFToken': CSRF_TOKEN },
+  });
+  showToast('Rule deleted');
+  await loadCampaignRates();
+}
+
+async function loadFlowsList() {
+  try {
+    const res = await fetch(`${API_BASE}/flows`, { credentials: 'include' });
+    if (!res.ok) return;
+    const fData = await res.json();
+    const flows = fData.flows || fData || [];
+    const sel = document.getElementById('bc-flow-select');
+    if (Array.isArray(flows) && flows.length > 0) {
+      sel.innerHTML = flows.map(f =>
+        `<option value="${escHtml(f.id)}">${escHtml(f.name)} (${escHtml(f.status)}) - ${escHtml(f.id)}</option>`
+      ).join('');
+    }
+  } catch (e) { /* FastAPI optional for flow list */ }
+}
+
+function renderGroupsList() {
+  const q = (document.getElementById('group-search').value || '').toLowerCase().trim();
+  const list = state.groups.filter(g =>
+    !q || (g.name || '').toLowerCase().includes(q) || (g.mobile_no || '').includes(q)
+  );
+  const el = document.getElementById('groups-list');
+  if (list.length === 0) {
+    el.innerHTML = '<div style="color:#64748b; padding:16px; text-align:center;">No matching groups found.</div>';
+  } else {
+    el.innerHTML = list.map(g => {
+      const checked = state.selectedGroupIds.has(g.id);
+      return `
+        <div class="bt-group-item ${checked ? 'selected' : ''}" onclick="toggleGroup(${g.id})">
+          <div>
+            <strong style="font-size:13px; color:#0f172a;">${escHtml(g.name)}</strong>
+            <div style="font-size:11.5px; color:#64748b;">${escHtml(g.mobile_no || 'No mobile')}</div>
+          </div>
+          <input type="checkbox" ${checked ? 'checked' : ''} onclick="event.stopPropagation(); toggleGroup(${g.id})">
+        </div>`;
+    }).join('');
+  }
+  document.getElementById('bc-btn-label').textContent = `Launch Broadcast (${state.selectedGroupIds.size} Groups)`;
+}
+
+function toggleGroup(id) {
+  if (state.selectedGroupIds.has(id)) state.selectedGroupIds.delete(id);
+  else state.selectedGroupIds.add(id);
+  renderGroupsList();
+}
+
+function selectAllGroups(all) {
+  state.selectedGroupIds.clear();
+  if (all) state.groups.forEach(g => state.selectedGroupIds.add(g.id));
+  renderGroupsList();
+}
+
+async function launchBroadcast() {
+  if (state.selectedGroupIds.size === 0) {
+    showToast('Select at least one group first', true);
+    return;
+  }
+  const btn = document.getElementById('btn-launch-bc');
+  btn.disabled = true;
+  try {
+    const res = await fetch(`${API_BASE}/campaigns/broadcast-flow`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        broker_id: state.selectedBrokerId || 1,
+        group_ids: Array.from(state.selectedGroupIds),
+        template_name: document.getElementById('bc-template').value.trim(),
+        flow_id: document.getElementById('bc-flow-id').value.trim(),
+        header_text: document.getElementById('bc-header').value.trim(),
+        body_text: document.getElementById('bc-body').value.trim(),
+        cta_text: document.getElementById('bc-cta').value.trim() || 'Place IPO Order',
+      }),
+    });
+    const data = await res.json();
+    const banner = document.getElementById('broadcast-result-banner');
+    banner.classList.remove('bt-hidden');
+    if (res.ok) {
+      banner.innerHTML = `<strong style="color:#047857;">Broadcast finished:</strong> ${data.sent_count || 0} sent, ${data.failed_count || 0} failed out of ${data.total_targets || 0}.`;
+    } else {
+      banner.innerHTML = `<strong style="color:#be123c;">Broadcast failed:</strong> ${escHtml(data.detail || JSON.stringify(data))}`;
+    }
+  } catch (err) {
+    showToast('Broadcast error: ' + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  renderMatrixRows();
+  hydrateInitialState();
+});
+</script>
+{% endblock %}
