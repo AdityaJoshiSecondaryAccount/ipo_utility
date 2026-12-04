@@ -8,6 +8,9 @@ PROJECT_ROOT = BASE_DIR.parent
 ENV_FILE = PROJECT_ROOT / ".env"
 
 class Settings(BaseSettings):
+    # ==========================================
+    # ACTIVE: ADwealth Working Account (+91 99240 29092)
+    # ==========================================
     WHATSAPP_ACCESS_TOKEN: str = os.environ.get(
         "WHATSAPP_ACCESS_TOKEN",
         "EAARwZCKnack4BSWdUyaMxAnN0EzBEXHYfBBUI2ZB2ZBF4oF6TBcLx4XetVTqMpIYGYyYuZBJ9VtkGZAQrWW5WcVPMVHbaioujlwwwfTl4mqZBOdcrxfiNhHhGBqZBQIuADCOS9VmNlCYFVDfsW7sZAQZC4NLOctBDAfLBt2ewcYCcnXIk6MFBIvyxU9G7OeQlcb9vHQZDZD"
@@ -15,14 +18,20 @@ class Settings(BaseSettings):
     WHATSAPP_PHONE_NUMBER_ID: str = os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "1287337667797572")
     WHATSAPP_BUSINESS_ACCOUNT_ID: str = os.environ.get("WHATSAPP_BUSINESS_ACCOUNT_ID", "1001693916214003")
     WHATSAPP_WEBHOOK_VERIFY_TOKEN: str = os.environ.get("WHATSAPP_WEBHOOK_VERIFY_TOKEN", "ADwealth_WA_Webhook_2026")
+    WHATSAPP_APP_ID: str = os.environ.get("WHATSAPP_APP_ID", "1808436580366942")
     WHATSAPP_APP_SECRET: str = os.environ.get("WHATSAPP_APP_SECRET", "")
-    WHATSAPP_API_VERSION: str = os.environ.get("WHATSAPP_API_VERSION", "v21.0")
+    WHATSAPP_API_VERSION: str = os.environ.get("WHATSAPP_API_VERSION", "v25.0")
+    WHATSAPP_FLOW_ID: str = os.environ.get("WHATSAPP_FLOW_ID", "1032833092921731")
+    WHATSAPP_FLOW_MODE: str = os.environ.get("WHATSAPP_FLOW_MODE", "draft")
+    WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE: str | None = os.environ.get("WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE", None)
 
-    # --- Additional WhatsApp Account (IPO Utility / +91 97278 88653) - Uncomment to activate ---
-    # WHATSAPP_ACCESS_TOKEN: str = "EAAZAsw3P4ul4BS9CjMZBeKj377wZCFYrZAw6ExiZB3JpomWZAWoEp0PGEMpYlcTGozPh3ahge2zSCsZAAAi9g0acj7m4WbFc7GhxrVpZAaHtNKmpmc1rZCUZANDrW1UOTvza7u4SicEdN3Y8nD9S4K0syySoe7845ZBKhCDsjLjcLJwj2RQwdmLfgBvZB5R0Lx5pMAZDZD"
-    # WHATSAPP_PHONE_NUMBER_ID: str = "1511874348664926"
-    # WHATSAPP_BUSINESS_ACCOUNT_ID: str = "1858815945484576"
-    # WHATSAPP_API_VERSION: str = "v27.0"
+    # ==========================================
+    # PENDING COEXISTENCE: IPO Utility Account (+91 97278 88653)
+    # App ID: 1808436580366942 | Business Portfolio: IPO Utility (1462677382669070)
+    # ==========================================
+    # WHATSAPP_ACCESS_TOKEN_IPO_UTILITY: str = "EAAZAsw3P4ul4BS9CjMZBeKj377wZCFYrZAw6ExiZB3JpomWZAWoEp0PGEMpYlcTGozPh3ahge2zSCsZAAAi9g0acj7m4WbFc7GhxrVpZAaHtNKmpmc1rZCUZANDrW1UOTvza7u4SicEdN3Y8nD9S4K0syySoe7845ZBKhCDsjLjcLJwj2RQwdmLfgBvZB5R0Lx5pMAZDZD"
+    # WHATSAPP_PHONE_NUMBER_ID_IPO_UTILITY: str = "1511874348664926"
+    # WHATSAPP_BUSINESS_ACCOUNT_ID_IPO_UTILITY: str = "1858815945184576"
     
     # Internal routing
     EXISTING_DJANGO_WEBHOOK_URL: str = "http://127.0.0.1:8000/whatsapp/webhook/"

@@ -1,0 +1,445 @@
+{
+    "version": "7.0",
+    "data_api_version": "3.0",
+    "routing_model": {
+        "START": [
+            "SELECT_CATEGORIES"
+        ],
+        "SELECT_CATEGORIES": [
+            "ENTER_BIDS"
+        ],
+        "ENTER_BIDS": [
+            "CONFIRM_PARTIAL",
+            "COMPLETE"
+        ],
+        "CONFIRM_PARTIAL": [
+            "COMPLETE"
+        ],
+        "COMPLETE": []
+    },
+    "screens": [
+        {
+            "id": "START",
+            "title": "IPO Utility",
+            "data": {
+                "order_context_banner": {
+                    "type": "string",
+                    "__example__": "DIKSHA POLYMERS • BUY Order"
+                },
+                "show_sides": {
+                    "type": "boolean",
+                    "__example__": false
+                },
+                "allowed_sides": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "title": { "type": "string" }
+                        }
+                    },
+                    "__example__": [
+                        { "id": "BUY", "title": "Buy" },
+                        { "id": "SELL", "title": "Sell" }
+                    ]
+                },
+                "show_ipos": {
+                    "type": "boolean",
+                    "__example__": false
+                },
+                "ipo_list": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "title": { "type": "string" }
+                        }
+                    },
+                    "__example__": [
+                        { "id": "2669", "title": "DIKSHA POLYMERS" }
+                    ]
+                },
+                "gm_category_options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "title": { "type": "string" }
+                        }
+                    },
+                    "__example__": [
+                        { "id": "RETAIL:Kostak", "title": "Retail - Kostak (₹1,200)" },
+                        { "id": "PREMIUM:Premium", "title": "Premium" },
+                        { "id": "OPTIONS:CALL", "title": "Call Option" },
+                        { "id": "OPTIONS:PUT", "title": "Put Option" }
+                    ]
+                },
+                "side": { "type": "string", "__example__": "BUY" },
+                "ipo_id": { "type": "string", "__example__": "2669" }
+            },
+            "layout": {
+                "type": "SingleColumnLayout",
+                "children": [
+                    {
+                        "type": "Form",
+                        "name": "gm_start_form",
+                        "children": [
+                            {
+                                "type": "TextHeading",
+                                "text": "IPO Utility"
+                            },
+                            {
+                                "type": "TextSubheading",
+                                "text": "${data.order_context_banner}"
+                            },
+                            {
+                                "type": "TextBody",
+                                "text": "Select order type, IPO, and one or more categories."
+                            },
+                            {
+                                "type": "RadioButtonsGroup",
+                                "label": "Order Type",
+                                "name": "side",
+                                "required": false,
+                                "visible": "${data.show_sides}",
+                                "data-source": "${data.allowed_sides}"
+                            },
+                            {
+                                "type": "Dropdown",
+                                "label": "IPO Name",
+                                "name": "ipo_id",
+                                "required": false,
+                                "visible": "${data.show_ipos}",
+                                "data-source": "${data.ipo_list}"
+                            },
+                            {
+                                "type": "Footer",
+                                "label": "Continue",
+                                "on-click-action": {
+                                    "name": "data_exchange",
+                                    "payload": {
+                                        "gm_action": "gm_load_categories",
+                                        "side": "${form.side}",
+                                        "default_side": "${data.side}",
+                                        "ipo_id": "${form.ipo_id}",
+                                        "default_ipo_id": "${data.ipo_id}"
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "id": "SELECT_CATEGORIES",
+            "title": "Select Categories",
+            "data": {
+                "order_context_banner": {
+                    "type": "string",
+                    "__example__": "BCCL • BUY Order"
+                },
+                "side": { "type": "string", "__example__": "BUY" },
+                "ipo_id": { "type": "string", "__example__": "2291" },
+                "gm_category_options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "title": { "type": "string" }
+                        }
+                    },
+                    "__example__": [
+                        { "id": "RETAIL:Kostak:2291:1320", "title": "Retail Kostak (₹1,320)" }
+                    ]
+                }
+            },
+            "layout": {
+                "type": "SingleColumnLayout",
+                "children": [
+                    {
+                        "type": "Form",
+                        "name": "gm_cat_form",
+                        "children": [
+                            { "type": "TextHeading", "text": "Select Categories" },
+                            { "type": "TextSubheading", "text": "${data.order_context_banner}" },
+                            {
+                                "type": "CheckboxGroup",
+                                "label": "Categories",
+                                "name": "gm_selected_categories",
+                                "required": true,
+                                "data-source": "${data.gm_category_options}"
+                            },
+                            {
+                                "type": "Footer",
+                                "label": "Continue",
+                                "on-click-action": {
+                                    "name": "data_exchange",
+                                    "payload": {
+                                        "gm_action": "gm_select_categories",
+                                        "side": "${data.side}",
+                                        "ipo_id": "${data.ipo_id}",
+                                        "gm_selected_categories": "${form.gm_selected_categories}"
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "id": "ENTER_BIDS",
+            "title": "Enter Bids",
+            "data": {
+                "order_context_banner": { "type": "string", "__example__": "DIKSHA POLYMERS • BUY Order" },
+                "side": { "type": "string", "__example__": "BUY" },
+                "ipo_id": { "type": "string", "__example__": "2669" },
+
+                "show_rk": { "type": "boolean", "__example__": true },
+                "show_rk_rate": { "type": "boolean", "__example__": false },
+                "rk_label": { "type": "string", "__example__": "Retail - Kostak (₹1,200)" },
+                "rk_helper": { "type": "string", "__example__": "Enter lots" },
+
+                "show_rs": { "type": "boolean", "__example__": false },
+                "show_rs_rate": { "type": "boolean", "__example__": false },
+                "rs_label": { "type": "string", "__example__": "Retail - Subject To" },
+                "rs_helper": { "type": "string", "__example__": "Enter lots" },
+
+                "show_sk": { "type": "boolean", "__example__": false },
+                "show_sk_rate": { "type": "boolean", "__example__": false },
+                "sk_label": { "type": "string", "__example__": "sHNI - Kostak" },
+                "sk_helper": { "type": "string", "__example__": "Enter lots" },
+
+                "show_ss": { "type": "boolean", "__example__": false },
+                "show_ss_rate": { "type": "boolean", "__example__": false },
+                "ss_label": { "type": "string", "__example__": "sHNI - Subject To" },
+                "ss_helper": { "type": "string", "__example__": "Enter lots" },
+
+                "show_bk": { "type": "boolean", "__example__": false },
+                "show_bk_rate": { "type": "boolean", "__example__": false },
+                "bk_label": { "type": "string", "__example__": "BHNI - Kostak" },
+                "bk_helper": { "type": "string", "__example__": "Enter lots" },
+
+                "show_bs": { "type": "boolean", "__example__": false },
+                "show_bs_rate": { "type": "boolean", "__example__": false },
+                "bs_label": { "type": "string", "__example__": "BHNI - Subject To" },
+                "bs_helper": { "type": "string", "__example__": "Enter lots" },
+
+                "show_prem": { "type": "boolean", "__example__": false },
+                "show_prem_rate": { "type": "boolean", "__example__": false },
+                "prem_label": { "type": "string", "__example__": "Premium" },
+                "prem_helper": { "type": "string", "__example__": "Enter qty" },
+
+                "show_call": { "type": "boolean", "__example__": false },
+                "show_call_rate": { "type": "boolean", "__example__": false },
+                "show_call_strike_dd": { "type": "boolean", "__example__": false },
+                "show_call_strike_input": { "type": "boolean", "__example__": false },
+                "call_strike_options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "title": { "type": "string" }
+                        }
+                    },
+                    "__example__": [{ "id": "100", "title": "₹100" }]
+                },
+                "call_label": { "type": "string", "__example__": "Call Option" },
+                "call_helper": { "type": "string", "__example__": "Enter qty" },
+
+                "show_put": { "type": "boolean", "__example__": false },
+                "show_put_rate": { "type": "boolean", "__example__": false },
+                "show_put_strike_dd": { "type": "boolean", "__example__": false },
+                "show_put_strike_input": { "type": "boolean", "__example__": false },
+                "put_strike_options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "title": { "type": "string" }
+                        }
+                    },
+                    "__example__": [{ "id": "100", "title": "₹100" }]
+                },
+                "put_label": { "type": "string", "__example__": "Put Option" },
+                "put_helper": { "type": "string", "__example__": "Enter qty" }
+            },
+            "layout": {
+                "type": "SingleColumnLayout",
+                "children": [
+                    {
+                        "type": "Form",
+                        "name": "gm_bids_form",
+                        "children": [
+                            { "type": "TextHeading", "text": "Enter Quantities" },
+                            { "type": "TextSubheading", "text": "${data.order_context_banner}" },
+
+                            { "type": "TextSubheading", "text": "${data.rk_label}", "visible": "${data.show_rk}" },
+                            { "type": "TextInput", "label": "Retail Kostak Qty", "name": "retail_kostak_qty", "input-type": "number", "required": false, "visible": "${data.show_rk}", "helper-text": "${data.rk_helper}" },
+                            { "type": "TextInput", "label": "Retail Kostak Rate", "name": "retail_kostak_rate", "input-type": "number", "required": false, "visible": "${data.show_rk_rate}" },
+
+                            { "type": "TextSubheading", "text": "${data.rs_label}", "visible": "${data.show_rs}" },
+                            { "type": "TextInput", "label": "Retail Subj Qty", "name": "retail_subject_qty", "input-type": "number", "required": false, "visible": "${data.show_rs}", "helper-text": "${data.rs_helper}" },
+                            { "type": "TextInput", "label": "Retail Subj Rate", "name": "retail_subject_rate", "input-type": "number", "required": false, "visible": "${data.show_rs_rate}" },
+
+                            { "type": "TextSubheading", "text": "${data.sk_label}", "visible": "${data.show_sk}" },
+                            { "type": "TextInput", "label": "sHNI Kostak Qty", "name": "shni_kostak_qty", "input-type": "number", "required": false, "visible": "${data.show_sk}", "helper-text": "${data.sk_helper}" },
+                            { "type": "TextInput", "label": "sHNI Kostak Rate", "name": "shni_kostak_rate", "input-type": "number", "required": false, "visible": "${data.show_sk_rate}" },
+
+                            { "type": "TextSubheading", "text": "${data.ss_label}", "visible": "${data.show_ss}" },
+                            { "type": "TextInput", "label": "sHNI Subj Qty", "name": "shni_subject_qty", "input-type": "number", "required": false, "visible": "${data.show_ss}", "helper-text": "${data.ss_helper}" },
+                            { "type": "TextInput", "label": "sHNI Subj Rate", "name": "shni_subject_rate", "input-type": "number", "required": false, "visible": "${data.show_ss_rate}" },
+
+                            { "type": "TextSubheading", "text": "${data.bk_label}", "visible": "${data.show_bk}" },
+                            { "type": "TextInput", "label": "BHNI Kostak Qty", "name": "bhni_kostak_qty", "input-type": "number", "required": false, "visible": "${data.show_bk}", "helper-text": "${data.bk_helper}" },
+                            { "type": "TextInput", "label": "BHNI Kostak Rate", "name": "bhni_kostak_rate", "input-type": "number", "required": false, "visible": "${data.show_bk_rate}" },
+
+                            { "type": "TextSubheading", "text": "${data.bs_label}", "visible": "${data.show_bs}" },
+                            { "type": "TextInput", "label": "BHNI Subj Qty", "name": "bhni_subject_qty", "input-type": "number", "required": false, "visible": "${data.show_bs}", "helper-text": "${data.bs_helper}" },
+                            { "type": "TextInput", "label": "BHNI Subj Rate", "name": "bhni_subject_rate", "input-type": "number", "required": false, "visible": "${data.show_bs_rate}" },
+
+                            { "type": "TextSubheading", "text": "${data.prem_label}", "visible": "${data.show_prem}" },
+                            { "type": "TextInput", "label": "Premium Qty", "name": "premium_qty", "input-type": "number", "required": false, "visible": "${data.show_prem}", "helper-text": "${data.prem_helper}" },
+                            { "type": "TextInput", "label": "Premium Rate (₹)", "name": "premium_rate", "input-type": "number", "required": false, "visible": "${data.show_prem_rate}" },
+
+                            { "type": "TextSubheading", "text": "${data.call_label}", "visible": "${data.show_call}" },
+                            { "type": "TextInput", "label": "Call Qty", "name": "call_qty", "input-type": "number", "required": false, "visible": "${data.show_call}", "helper-text": "${data.call_helper}" },
+                            { "type": "Dropdown", "label": "Select Strike Price", "name": "call_strike_dd", "required": false, "visible": "${data.show_call_strike_dd}", "data-source": "${data.call_strike_options}" },
+                            { "type": "TextInput", "label": "Call Strike (₹)", "name": "call_strike", "input-type": "number", "required": false, "visible": "${data.show_call_strike_input}" },
+                            { "type": "TextInput", "label": "Call Rate (₹)", "name": "call_rate", "input-type": "number", "required": false, "visible": "${data.show_call_rate}" },
+
+                            { "type": "TextSubheading", "text": "${data.put_label}", "visible": "${data.show_put}" },
+                            { "type": "TextInput", "label": "Put Qty", "name": "put_qty", "input-type": "number", "required": false, "visible": "${data.show_put}", "helper-text": "${data.put_helper}" },
+                            { "type": "Dropdown", "label": "Select Strike Price", "name": "put_strike_dd", "required": false, "visible": "${data.show_put_strike_dd}", "data-source": "${data.put_strike_options}" },
+                            { "type": "TextInput", "label": "Put Strike (₹)", "name": "put_strike", "input-type": "number", "required": false, "visible": "${data.show_put_strike_input}" },
+                            { "type": "TextInput", "label": "Put Rate (₹)", "name": "put_rate", "input-type": "number", "required": false, "visible": "${data.show_put_rate}" },
+
+                            {
+                                "type": "TextInput",
+                                "label": "Remark",
+                                "name": "remark",
+                                "required": false,
+                                "helper-text": "Note for the broker"
+                            },
+                            {
+                                "type": "Footer",
+                                "label": "Place Order",
+                                "on-click-action": {
+                                    "name": "data_exchange",
+                                    "payload": {
+                                        "gm_action": "gm_place_order",
+                                        "side": "${data.side}",
+                                        "ipo_id": "${data.ipo_id}",
+                                        "retail_kostak_qty": "${form.retail_kostak_qty}",
+                                        "retail_kostak_rate": "${form.retail_kostak_rate}",
+                                        "retail_subject_qty": "${form.retail_subject_qty}",
+                                        "retail_subject_rate": "${form.retail_subject_rate}",
+                                        "shni_kostak_qty": "${form.shni_kostak_qty}",
+                                        "shni_kostak_rate": "${form.shni_kostak_rate}",
+                                        "shni_subject_qty": "${form.shni_subject_qty}",
+                                        "shni_subject_rate": "${form.shni_subject_rate}",
+                                        "bhni_kostak_qty": "${form.bhni_kostak_qty}",
+                                        "bhni_kostak_rate": "${form.bhni_kostak_rate}",
+                                        "bhni_subject_qty": "${form.bhni_subject_qty}",
+                                        "bhni_subject_rate": "${form.bhni_subject_rate}",
+                                        "premium_qty": "${form.premium_qty}",
+                                        "premium_rate": "${form.premium_rate}",
+                                        "call_qty": "${form.call_qty}",
+                                        "call_strike": "${form.call_strike}",
+                                        "call_strike_dd": "${form.call_strike_dd}",
+                                        "call_rate": "${form.call_rate}",
+                                        "put_qty": "${form.put_qty}",
+                                        "put_strike": "${form.put_strike}",
+                                        "put_strike_dd": "${form.put_strike_dd}",
+                                        "put_rate": "${form.put_rate}",
+                                        "remark": "${form.remark}"
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "id": "CONFIRM_PARTIAL",
+            "title": "Confirm Partial Order",
+            "data": {
+                "order_context_banner": { "type": "string", "__example__": "DIKSHA POLYMERS • BUY Order" },
+                "valid_summary": { "type": "string", "__example__": "• sHNI Kostak: 23 @ ₹1,200" },
+                "rejected_summary": { "type": "string", "__example__": "• RETAIL Kostak: 200 requested (only 150 left)" },
+                "valid_bids_json": { "type": "string", "__example__": "[]" },
+                "side": { "type": "string", "__example__": "BUY" },
+                "ipo_id": { "type": "string", "__example__": "2669" },
+                "remark": { "type": "string", "__example__": "" }
+            },
+            "layout": {
+                "type": "SingleColumnLayout",
+                "children": [
+                    {
+                        "type": "Form",
+                        "name": "confirm_partial_form",
+                        "children": [
+                            { "type": "TextHeading", "text": "Partial Order Review" },
+                            { "type": "TextSubheading", "text": "${data.order_context_banner}" },
+                            { "type": "TextSubheading", "text": "✅ Ready to Place" },
+                            { "type": "TextBody", "text": "${data.valid_summary}" },
+                            { "type": "TextSubheading", "text": "❌ Cannot Be Placed" },
+                            { "type": "TextBody", "text": "${data.rejected_summary}" },
+                            { "type": "TextCaption", "text": "Tap Place Valid Orders to proceed with the available ones, or press Back (←) to edit quantities." },
+                            {
+                                "type": "Footer",
+                                "label": "Place Valid Orders",
+                                "on-click-action": {
+                                    "name": "data_exchange",
+                                    "payload": {
+                                        "gm_action": "gm_confirm_partial",
+                                        "side": "${data.side}",
+                                        "ipo_id": "${data.ipo_id}",
+                                        "valid_bids_json": "${data.valid_bids_json}",
+                                        "remark": "${data.remark}"
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "id": "COMPLETE",
+            "title": "Order Status",
+            "terminal": true,
+            "success": true,
+            "data": {
+                "confirmation_title": { "type": "string", "__example__": "Order Placed Successfully" },
+                "confirmation_text": { "type": "string", "__example__": "Your order has been placed successfully." }
+            },
+            "layout": {
+                "type": "SingleColumnLayout",
+                "children": [
+                    {
+                        "type": "Form",
+                        "name": "complete_form",
+                        "children": [
+                            { "type": "TextHeading", "text": "${data.confirmation_title}" },
+                            { "type": "TextBody", "text": "${data.confirmation_text}" },
+                            {
+                                "type": "Footer",
+                                "label": "Done",
+                                "on-click-action": { "name": "complete" }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+    ]
+}

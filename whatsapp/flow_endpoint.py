@@ -27,6 +27,23 @@ def resolve_broker_and_phone(flow_token: str = None, customer_phone: str = None)
     phone = customer_phone
     token_str = str(flow_token or "").strip()
     if token_str:
+        # Support HMAC-signed flow_token: "{broker_id}:{phone}:{ts}:{sig}"
+        parts_sig = token_str.split(":")
+        if len(parts_sig) == 4:
+            import hmac, hashlib
+            from django.conf import settings as django_settings
+            app_secret = getattr(django_settings, "WHATSAPP_APP_SECRET", "")
+            b_part, p_part, ts_part, sig_part = parts_sig
+            if app_secret:
+                expected = hmac.new(
+                    app_secret.encode("utf-8"),
+                    f"{b_part}:{p_part}:{ts_part}".encode("utf-8"),
+                    hashlib.sha256,
+                ).hexdigest()[:16]
+                if not hmac.compare_digest(sig_part, expected):
+                    logger.warning(f"Invalid HMAC signature on flow_token for {p_part}")
+            token_str = f"{b_part}:{p_part}"
+
         if ":" in token_str:
             parts = token_str.split(":", 1)
             phone = parts[1].strip()
@@ -123,6 +140,239 @@ def get_customer_group(phone_number: str, broker_user):
     return None
 
 
+def _resolve_group_name_for_banner(phone_number: str, broker_user) -> str:
+    """Looks up GroupDetail.GroupName for banner display without creating a new GroupDetail."""
+    if not phone_number:
+        return ""
+    clean_num = "".join(filter(str.isdigit, str(phone_number)))
+    last10 = clean_num[-10:] if len(clean_num) >= 10 else clean_num
+    if not last10:
+        return ""
+    qs = GroupDetail.objects.filter(MobileNo__endswith=last10, Active=True)
+    if broker_user:
+        grp = qs.filter(user=broker_user).first() or qs.first()
+    else:
+        grp = qs.first()
+    return grp.GroupName.strip() if (grp and grp.GroupName) else ""
+
+
+def _build_gm_context(cfg, broker_user, ipo_id: str, side: str) -> dict:
+    """
+    Resolves Broker-Tools style per-(IPO, Side) rates, max_bid_qty, remaining quota, and expiry
+    for gm-flow.json, prioritizing the normalized `whatsapp_campaign_rates` table, then
+    WhatsAppFlowConfig.fixed_rates, and falling back to home.models.RateList.
+    """
+    from django.db import connection
+    from home.models import RateList
+
+    is_fixed = bool(cfg and cfg.pricing_mode == "FIXED")
+    fixed_rates = cfg.fixed_rates if (cfg and isinstance(cfg.fixed_rates, dict)) else {}
+    campaigns = fixed_rates.get("campaigns") if isinstance(fixed_rates.get("campaigns"), dict) else {}
+    camp_key = f"{ipo_id}:{side.upper()}"
+    camp = campaigns.get(camp_key) if isinstance(campaigns.get(camp_key), dict) else {}
+
+    # 0. Query normalized whatsapp_campaign_rates table for (broker_id, ipo_id, side)
+    db_campaign_rows = []
+    if str(ipo_id).isdigit():
+        try:
+            with connection.cursor() as cur:
+                if broker_user:
+                    cur.execute(
+                        "SELECT order_category, investor_type, rate, pool_qty, max_bid_qty, strike_price, expires_at "
+                        "FROM whatsapp_campaign_rates "
+                        "WHERE broker_id = %s AND ipo_id = %s AND order_type = %s AND active = 1",
+                        [broker_user.id, int(ipo_id), side.upper()],
+                    )
+                    db_campaign_rows = cur.fetchall()
+                if not db_campaign_rows:
+                    cur.execute(
+                        "SELECT order_category, investor_type, rate, pool_qty, max_bid_qty, strike_price, expires_at "
+                        "FROM whatsapp_campaign_rates "
+                        "WHERE ipo_id = %s AND order_type = %s AND active = 1",
+                        [int(ipo_id), side.upper()],
+                    )
+                    db_campaign_rows = cur.fetchall()
+        except Exception:
+            db_campaign_rows = []
+
+    if db_campaign_rows:
+        now_dt = timezone.localtime(timezone.now())
+        is_expired = False
+        cat_map = {}
+        category_options = []
+        call_strikes = []
+        put_strikes = []
+        seen_codes = set()
+
+        for o_cat, inv_type, r_val, pool_q, max_b, strike, exp_dt in db_campaign_rows:
+            if exp_dt:
+                try:
+                    cmp_exp = timezone.make_aware(exp_dt, now_dt.tzinfo) if timezone.is_naive(exp_dt) else exp_dt
+                    if now_dt > cmp_exp:
+                        is_expired = True
+                except Exception:
+                    pass
+
+            code = f"{str(inv_type).upper()}:{o_cat}"
+            r_f = float(r_val or 0)
+            p_f = float(pool_q or 0)
+            m_f = float(max_b or 0)
+
+            if o_cat == "CALL" and strike:
+                call_strikes.append({"id": str(strike), "title": f"₹{strike} (₹{r_f:,.0f})"})
+            elif o_cat == "PUT" and strike:
+                put_strikes.append({"id": str(strike), "title": f"₹{strike} (₹{r_f:,.0f})"})
+
+            if code in seen_codes:
+                continue
+            seen_codes.add(code)
+
+            short_names = {
+                ("RETAIL", "Kostak"): "Retail Kostak",
+                ("RETAIL", "Subject To"): "Retail Subj To",
+                ("SHNI", "Kostak"): "sHNI Kostak",
+                ("SHNI", "Subject To"): "sHNI Subj To",
+                ("BHNI", "Kostak"): "BHNI Kostak",
+                ("BHNI", "Subject To"): "BHNI Subj To",
+                ("PREMIUM", "Premium"): "Premium",
+                ("OPTIONS", "CALL"): "Call Option",
+                ("OPTIONS", "PUT"): "Put Option",
+            }
+            disp = short_names.get((str(inv_type).upper(), str(o_cat)), f"{inv_type} {o_cat}")
+
+            opt_title = f"{disp} (₹{r_f:,.0f})" if r_f > 0 else disp
+            if len(opt_title) > 30:
+                opt_title = opt_title[:30]
+
+            category_options.append({"id": f"{code}:{ipo_id}:{int(r_f)}", "title": opt_title})
+            cat_map[code] = {
+                "short": "",
+                "title": disp,
+                "rate": r_f,
+                "max_bid": m_f,
+                "quota": p_f,
+                "is_fixed_rate": (r_f > 0 and not (o_cat in ("CALL", "PUT") and len(db_campaign_rows) > 1)),
+            }
+
+        if category_options:
+            return {
+                "is_fixed": True,
+                "is_expired": is_expired,
+                "category_options": category_options,
+                "cat_map": cat_map,
+                "call_strike_options": call_strikes,
+                "put_strike_options": put_strikes,
+            }
+
+    # Check optional expiry cutoff (TillOpenDate / expires_at)
+    expires_raw = str(camp.get("expires_at") or fixed_rates.get("expires_at") or "").strip()
+    is_expired = False
+    if expires_raw:
+        try:
+            from datetime import datetime
+            exp_dt = datetime.fromisoformat(expires_raw)
+            now_dt = timezone.localtime(timezone.now())
+            if exp_dt.tzinfo is None:
+                exp_dt = timezone.make_aware(exp_dt, now_dt.tzinfo)
+            is_expired = now_dt > exp_dt
+        except Exception:
+            pass
+
+    # Fallback lookup from home.models.RateList
+    rl = None
+    if broker_user and str(ipo_id).isdigit():
+        rl = RateList.objects.filter(user=broker_user, RateListIPOName_id=int(ipo_id)).first()
+
+    def _rl_rate_qty(cat_code: str):
+        if not rl:
+            return 0.0, 0.0
+        s = side.upper()
+        if cat_code == "RETAIL:Kostak":
+            return (float(rl.kostakBuyRate or 0), float(rl.KostakBuyQty or 0)) if s == "BUY" else (float(rl.kostakSellRate or 0), float(rl.KostakSellQty or 0))
+        if cat_code == "RETAIL:Subject To":
+            return (float(rl.SubjecToBuyRate or 0), float(rl.SubjecToBuyQty or 0)) if s == "BUY" else (float(rl.SubjecToSellRate or 0), float(rl.SubjecToSellQty or 0))
+        if cat_code == "PREMIUM:Premium":
+            return (float(rl.PremiumBuyRate or 0), float(rl.PremiumBuyQty or 0)) if s == "BUY" else (float(rl.PremiumSellRate or 0), float(rl.PremiumSellQty or 0))
+        return 0.0, 0.0
+
+    defs = [
+        ("RETAIL:Kostak", "retail_kostak", "Retail Kostak", "rk"),
+        ("RETAIL:Subject To", "retail_subject_to", "Retail Subj To", "rs"),
+        ("SHNI:Kostak", "shni_kostak", "sHNI Kostak", "sk"),
+        ("SHNI:Subject To", "shni_subject_to", "sHNI Subj To", "ss"),
+        ("BHNI:Kostak", "bhni_kostak", "BHNI Kostak", "bk"),
+        ("BHNI:Subject To", "bhni_subject_to", "BHNI Subj To", "bs"),
+        ("PREMIUM:Premium", "premium", "Premium", "prem"),
+        ("OPTIONS:CALL", "call_option", "Call Option", "call"),
+        ("OPTIONS:PUT", "put_option", "Put Option", "put"),
+    ]
+
+    cat_map = {}
+    category_options = []
+    for code, key, title, short in defs:
+        raw_entry = camp.get(key) if key in camp else fixed_rates.get(key)
+        rl_r, rl_q = _rl_rate_qty(code)
+
+        if isinstance(raw_entry, dict):
+            rate_val = float(raw_entry.get("rate") or 0)
+            max_bid = float(raw_entry.get("max_bid_qty") or 0)
+            quota = float(raw_entry.get("quota") or 0)
+            active = raw_entry.get("active", True)
+        else:
+            rate_val = float(raw_entry or 0) if raw_entry not in (None, "") else rl_r
+            max_bid = float(camp.get(f"{key}_max_bid") or fixed_rates.get(f"{key}_max_bid") or 0)
+            quota = float(camp.get(f"{key}_quota") or fixed_rates.get(f"{key}_quota") or rl_q or 0)
+            active = True
+
+        if not active:
+            continue
+        if is_fixed and rate_val <= 0:
+            # In FIXED mode, only show categories that have an active rate (> 0)
+            continue
+
+        # Format checkbox title (Meta CheckboxGroup title must be <= 30 chars)
+        opt_title = f"{title} (₹{rate_val:,.0f})" if (is_fixed and rate_val > 0) else title
+        if len(opt_title) > 30:
+            opt_title = opt_title[:30]
+
+        category_options.append({"id": f"{code}:{ipo_id}:{int(rate_val)}", "title": opt_title})
+        cat_map[code] = {
+            "short": short,
+            "title": title,
+            "rate": rate_val,
+            "max_bid": max_bid,
+            "quota": quota,
+            "is_fixed_rate": (is_fixed and rate_val > 0),
+        }
+
+    if not category_options:
+        category_options.append({"id": "RETAIL:Subject To", "title": "Retail - Subject To"})
+        cat_map["RETAIL:Subject To"] = {"short": "rs", "title": "Retail - Subject To", "rate": 0.0, "max_bid": 0.0, "quota": 0.0, "is_fixed_rate": False}
+
+    # Optional Strike Price lists for Call & Put dropdowns
+    def _parse_strikes(key_name: str):
+        raw = camp.get(key_name) if key_name in camp else fixed_rates.get(key_name)
+        if not isinstance(raw, list):
+            return []
+        opts = []
+        for item in raw:
+            if isinstance(item, dict) and item.get("id"):
+                opts.append({"id": str(item["id"]), "title": str(item.get("title") or item["id"])})
+            elif str(item).strip():
+                s = str(item).strip()
+                opts.append({"id": s, "title": f"₹{s}"})
+        return opts
+
+    return {
+        "is_fixed": is_fixed,
+        "is_expired": is_expired,
+        "category_options": category_options,
+        "cat_map": cat_map,
+        "call_strike_options": _parse_strikes("call_strikes"),
+        "put_strike_options": _parse_strikes("put_strikes"),
+    }
+
+
 def handle_flow_action(decrypted_payload: dict, customer_phone: str = None) -> dict:
     """
     Processes decrypted WhatsApp Flow requests and routes to the appropriate response screen.
@@ -133,6 +383,19 @@ def handle_flow_action(decrypted_payload: dict, customer_phone: str = None) -> d
     - 'data_exchange' -> Screen transitions & order creation
     - 'BACK' -> Navigation
     """
+    action = decrypted_payload.get("action")
+    screen = decrypted_payload.get("screen")
+    data = decrypted_payload.get("data", {})
+    flow_token = decrypted_payload.get("flow_token")
+
+    # 1. Health Check Ping from Meta Flow Builder (fast path: no DB needed)
+    if action == "ping":
+        return {
+            "data": {
+                "status": "active"
+            }
+        }
+
     from django.db import close_old_connections, connection
     close_old_connections()
     try:
@@ -140,24 +403,12 @@ def handle_flow_action(decrypted_payload: dict, customer_phone: str = None) -> d
     except Exception as db_err:
         logger.warning(f"Reconnecting stale Django DB connection: {db_err}")
         close_old_connections()
-    action = decrypted_payload.get("action")
-    screen = decrypted_payload.get("screen")
-    data = decrypted_payload.get("data", {})
-    flow_token = decrypted_payload.get("flow_token")
     
     # 🚨 SECURITY/ARCHITECTURE FIX: Use flow_token as the verified customer phone number
     if flow_token:
         customer_phone = flow_token
 
     logger.info(f"Flow Request: action={action}, screen={screen}, flow_token={flow_token}, customer_phone={customer_phone}")
-
-    # 1. Health Check Ping from Meta Flow Builder
-    if action == "ping":
-        return {
-            "data": {
-                "status": "active"
-            }
-        }
 
     # 2. Client error notification acknowledgment
     if action == "data_exchange" and "error" in data:
@@ -175,8 +426,29 @@ def handle_flow_action(decrypted_payload: dict, customer_phone: str = None) -> d
 
         broker_user, resolved_phone = resolve_broker_and_phone(flow_token, customer_phone)
         
-        # Selective IPO filtering from admin config has highest priority
-        if cfg and cfg.selected_ipo_ids and len(cfg.selected_ipo_ids) > 0:
+        # In FIXED mode, prioritize IPOs that have active rates & >0 Qty in whatsapp_campaign_rates
+        rate_ipo_ids = []
+        if cfg and cfg.pricing_mode == "FIXED":
+            try:
+                with connection.cursor() as cur:
+                    if broker_user:
+                        cur.execute(
+                            "SELECT DISTINCT ipo_id FROM whatsapp_campaign_rates "
+                            "WHERE broker_id = %s AND active = 1 AND rate > 0 AND pool_qty > 0",
+                            [broker_user.id],
+                        )
+                    else:
+                        cur.execute(
+                            "SELECT DISTINCT ipo_id FROM whatsapp_campaign_rates "
+                            "WHERE active = 1 AND rate > 0 AND pool_qty > 0"
+                        )
+                    rate_ipo_ids = [r[0] for r in cur.fetchall()]
+            except Exception:
+                rate_ipo_ids = []
+
+        if rate_ipo_ids:
+            active_ipos = CurrentIpoName.objects.filter(id__in=rate_ipo_ids, Active=True).order_by("-id")
+        elif cfg and cfg.selected_ipo_ids and len(cfg.selected_ipo_ids) > 0:
             active_ipos = CurrentIpoName.objects.filter(id__in=cfg.selected_ipo_ids, Active=True).order_by("-id")
         elif broker_user:
             active_ipos = CurrentIpoName.objects.filter(user=broker_user, Active=True).order_by("-id")
@@ -275,15 +547,70 @@ def handle_flow_action(decrypted_payload: dict, customer_phone: str = None) -> d
                 {"id": "BHNI:Kostak:0", "title": "BHNI - Kostak"},
             ]
 
+        # Build tier_options dynamically: only include tiers that have active rates!
+        tier_options = []
+        has_retail = (rk_val > 0 or rs_val > 0)
+        has_shni = (sk_val > 0 or ss_val > 0)
+        has_bhni = (bk_val > 0 or bs_val > 0)
+
+        if has_retail or not is_fixed:
+            tier_options.append({"id": "RETAIL", "title": "Retail"})
+        if has_shni:
+            tier_options.append({"id": "SHNI", "title": "sHNI"})
+        if has_bhni:
+            tier_options.append({"id": "BHNI", "title": "BHNI"})
+
+        if not tier_options:
+            tier_options.append({"id": "RETAIL", "title": "Retail"})
+
+        show_tiers = (len(tier_options) > 1)
+
         if not category_options:
             category_options.append({"id": "RETAIL:Subject To:0", "title": "Retail - Subject To"})
+
+        # Smart Screen Skipping & Adaptive Visibility
+        is_single_side = allowed_sides_cfg in ("BUY", "SELL")
+        chosen_side = allowed_sides_cfg if is_single_side else "BUY"
+
+        valid_ipos = [x for x in ipo_list if str(x.get("id")) != "0"]
+        is_single_ipo = (len(valid_ipos) == 1)
+
+        single_ipo_id = valid_ipos[0]["id"] if valid_ipos else "0"
+        single_ipo_title = valid_ipos[0]["title"] if valid_ipos else ""
+
+        if is_single_ipo:
+            order_context_banner = f"{single_ipo_title} • {chosen_side} Order"
+        elif is_single_side:
+            order_context_banner = f"{chosen_side} Order"
+        else:
+            order_context_banner = "IPO Order"
+
+        if not show_tiers and tier_options:
+            order_context_banner += f" • {tier_options[0]['title']}"
+
+        # Show controls dynamically: hide if already constrained by broker
+        show_sides = not is_single_side
+        show_ipos = not is_single_ipo
+
+        logger.info(f"WhatsApp Flow INIT: root 'START' (side={chosen_side}, show_sides={show_sides}, ipo={single_ipo_id}, show_ipos={show_ipos}, show_tiers={show_tiers})")
+
+        gm_ctx = _build_gm_context(cfg, broker_user, single_ipo_id, chosen_side)
 
         return {
             "screen": "START",
             "data": {
+                "order_context_banner": order_context_banner,
+                "show_sides": show_sides,
+                "show_ipos": show_ipos,
+                "show_tiers": show_tiers,
+                "default_tier": tier_options[0]["id"],
+                "side": chosen_side,
+                "ipo_id": single_ipo_id,
                 "allowed_sides": allowed_sides,
                 "ipo_list": ipo_list,
+                "tier_options": tier_options,
                 "category_options": category_options,
+                "gm_category_options": gm_ctx["category_options"],
                 "pricing_mode": pricing_mode,
                 "is_rate_editable": is_rate_editable,
                 "is_fixed": is_fixed,
@@ -308,11 +635,162 @@ def handle_flow_action(decrypted_payload: dict, customer_phone: str = None) -> d
             }
         }
 
-    # 4. Data Exchange (Order submission from ORDER_MATRIX or CONFIRM screen)
+    # 4. Data Exchange (Category selection or Order submission)
     if action == "data_exchange":
         place_order_action = data.get("action")
+        gm_action = data.get("gm_action")
 
-        if place_order_action == "place_order" or screen in ("ORDER_MATRIX", "CONFIRM"):
+        if gm_action in ("gm_refresh_categories", "gm_load_categories") or (screen == "START" and "gm_selected_categories" not in data and "selected_categories" not in data and place_order_action != "place_order"):
+            from whatsapp.models import WhatsAppFlowConfig
+            cfg = WhatsAppFlowConfig.objects.filter(id=1).first()
+            broker_user, resolved_phone = resolve_broker_and_phone(flow_token, customer_phone)
+            chosen_side = str(data.get("side") or data.get("default_side") or "BUY").upper()
+            chosen_ipo_id = str(data.get("ipo_id") or data.get("default_ipo_id") or "0")
+            ipo_obj = CurrentIpoName.objects.filter(id=int(chosen_ipo_id)).first() if chosen_ipo_id.isdigit() else None
+            ipo_title = ipo_obj.IPOName.strip() if ipo_obj else "IPO"
+            banner = f"{ipo_title} • {chosen_side} Order"
+            gm_ctx = _build_gm_context(cfg, broker_user, chosen_ipo_id, chosen_side)
+            return {
+                "screen": "SELECT_CATEGORIES",
+                "data": {
+                    "order_context_banner": banner,
+                    "side": chosen_side,
+                    "ipo_id": chosen_ipo_id,
+                    "gm_category_options": gm_ctx["category_options"],
+                },
+            }
+
+        if gm_action == "gm_select_categories" or (screen in ("START", "SELECT_CATEGORIES") and "gm_selected_categories" in data):
+            from whatsapp.models import WhatsAppFlowConfig
+            cfg = WhatsAppFlowConfig.objects.filter(id=1).first()
+            broker_user, resolved_phone = resolve_broker_and_phone(flow_token, customer_phone)
+            chosen_side = str(data.get("side") or data.get("default_side") or "BUY").upper()
+            chosen_ipo_id = str(data.get("ipo_id") or data.get("default_ipo_id") or "0")
+            ipo_obj = CurrentIpoName.objects.filter(id=int(chosen_ipo_id)).first() if chosen_ipo_id.isdigit() else None
+            ipo_title = ipo_obj.IPOName.strip() if ipo_obj else "IPO"
+            banner = f"{ipo_title} • {chosen_side} Order"
+            gm_ctx = _build_gm_context(cfg, broker_user, chosen_ipo_id, chosen_side)
+
+            if gm_ctx["is_expired"]:
+                return {
+                    "screen": "COMPLETE",
+                    "data": {
+                        "confirmation_title": "Offer Closed",
+                        "confirmation_text": f"⏳ Sorry, the bidding window for {ipo_title} ({chosen_side}) has expired.",
+                    },
+                }
+
+            selected = data.get("gm_selected_categories") or []
+            if isinstance(selected, str):
+                selected = [selected]
+            selected_set = {":".join(str(x).strip().split(":")[:2]) for x in selected}
+
+            call_strikes = gm_ctx.get("call_strike_options") or []
+            put_strikes = gm_ctx.get("put_strike_options") or []
+            show_call_vis = "OPTIONS:CALL" in selected_set
+            show_put_vis = "OPTIONS:PUT" in selected_set
+
+            resp_data = {
+                "order_context_banner": banner,
+                "side": chosen_side,
+                "ipo_id": chosen_ipo_id,
+                "show_call_strike_dd": show_call_vis and len(call_strikes) > 0,
+                "show_call_strike_input": show_call_vis and len(call_strikes) == 0,
+                "call_strike_options": call_strikes if call_strikes else [{"id": "0", "title": "Custom"}],
+                "show_put_strike_dd": show_put_vis and len(put_strikes) > 0,
+                "show_put_strike_input": show_put_vis and len(put_strikes) == 0,
+                "put_strike_options": put_strikes if put_strikes else [{"id": "0", "title": "Custom"}],
+            }
+            all_shorts = [
+                ("RETAIL:Kostak", "rk", "Retail - Kostak"),
+                ("RETAIL:Subject To", "rs", "Retail - Subject To"),
+                ("SHNI:Kostak", "sk", "sHNI - Kostak"),
+                ("SHNI:Subject To", "ss", "sHNI - Subject To"),
+                ("BHNI:Kostak", "bk", "BHNI - Kostak"),
+                ("BHNI:Subject To", "bs", "BHNI - Subject To"),
+                ("PREMIUM:Premium", "prem", "Premium"),
+                ("OPTIONS:CALL", "call", "Call Option"),
+                ("OPTIONS:PUT", "put", "Put Option"),
+            ]
+            for code, short, default_title in all_shorts:
+                vis = code in selected_set
+                meta = gm_ctx["cat_map"].get(code, {})
+                is_fixed_r = bool(meta.get("is_fixed_rate"))
+                r_val = float(meta.get("rate") or 0)
+                max_b = float(meta.get("max_bid") or 0)
+                quota = float(meta.get("quota") or 0)
+
+                lbl = f"{default_title} (₹{r_val:,.0f})" if (is_fixed_r and r_val > 0) else default_title
+                helper_parts = []
+                if max_b > 0:
+                    helper_parts.append(f"Max {int(max_b)} lots")
+                if quota > 0:
+                    helper_parts.append(f"Qty: {int(quota)} lots")
+                helper = " • ".join(helper_parts) if helper_parts else "Enter quantity"
+
+                resp_data[f"show_{short}"] = vis
+                resp_data[f"show_{short}_rate"] = vis and (not is_fixed_r)
+                resp_data[f"{short}_label"] = lbl
+                resp_data[f"{short}_helper"] = helper
+
+            return {"screen": "ENTER_BIDS", "data": resp_data}
+
+        if place_order_action == "select_categories" or (screen == "START" and "selected_categories" in data):
+            from whatsapp.models import WhatsAppFlowConfig
+            cfg = WhatsAppFlowConfig.objects.filter(id=1).first()
+            is_fixed = bool(cfg and cfg.pricing_mode == "FIXED")
+            is_rate_editable = not is_fixed
+            fixed_rates = cfg.fixed_rates if (cfg and isinstance(cfg.fixed_rates, dict)) else {}
+
+            chosen_side = str(data.get("side") or data.get("default_side") or "BUY").upper()
+            chosen_ipo_id = str(data.get("ipo_id") or data.get("default_ipo_id") or "0")
+            ipo_obj = CurrentIpoName.objects.filter(id=int(chosen_ipo_id)).first() if chosen_ipo_id.isdigit() else None
+            ipo_title = ipo_obj.IPOName.strip() if ipo_obj else "IPO"
+            banner = f"{ipo_title} • {chosen_side} Order"
+
+            selected = data.get("selected_categories") or []
+            if isinstance(selected, str):
+                selected = [selected]
+            selected_prefixes = {":".join(str(item).split(":")[:2]).upper() for item in selected}
+
+            def _cat_state(seg_cat_key: str, rate_key: str, display_name: str):
+                visible = seg_cat_key in selected_prefixes
+                r_val = float(fixed_rates.get(rate_key) or 0)
+                lbl = f"{display_name} (₹{r_val:,.0f})" if (is_fixed and r_val > 0) else display_name
+                return visible, (visible and is_rate_editable), lbl
+
+            show_rk, show_rk_rate, rk_label = _cat_state("RETAIL:KOSTAK", "retail_kostak", "Retail - Kostak")
+            show_rs, show_rs_rate, rs_label = _cat_state("RETAIL:SUBJECT TO", "retail_subject_to", "Retail - Subject To")
+            show_sk, show_sk_rate, sk_label = _cat_state("SHNI:KOSTAK", "shni_kostak", "sHNI - Kostak")
+            show_ss, show_ss_rate, ss_label = _cat_state("SHNI:SUBJECT TO", "shni_subject_to", "sHNI - Subject To")
+            show_bk, show_bk_rate, bk_label = _cat_state("BHNI:KOSTAK", "bhni_kostak", "BHNI - Kostak")
+            show_bs, show_bs_rate, bs_label = _cat_state("BHNI:SUBJECT TO", "bhni_subject_to", "BHNI - Subject To")
+
+            return {
+                "screen": "ENTER_BIDS",
+                "data": {
+                    "order_context_banner": banner,
+                    "side": chosen_side,
+                    "ipo_id": chosen_ipo_id,
+                    "show_rk": show_rk, "show_rk_rate": show_rk_rate, "rk_label": rk_label,
+                    "show_rs": show_rs, "show_rs_rate": show_rs_rate, "rs_label": rs_label,
+                    "show_sk": show_sk, "show_sk_rate": show_sk_rate, "sk_label": sk_label,
+                    "show_ss": show_ss, "show_ss_rate": show_ss_rate, "ss_label": ss_label,
+                    "show_bk": show_bk, "show_bk_rate": show_bk_rate, "bk_label": bk_label,
+                    "show_bs": show_bs, "show_bs_rate": show_bs_rate, "bs_label": bs_label,
+                },
+            }
+
+        if (
+            place_order_action in ("place_order", "place_options_order")
+            or gm_action in ("gm_place_order", "gm_confirm_partial")
+            or screen in ("ORDER_MATRIX", "ENTER_BIDS", "CONFIRM_PARTIAL", "CONFIRM")
+            or "kostak_qty" in data
+            or "subject_qty" in data
+            or "bid_category" in data
+            or any(k in data for k in ("premium_qty", "call_qty", "put_qty"))
+            or (screen == "START" and ("tier" in data or "remark" in data or "default_tier" in data))
+        ):
             return process_order_placement(data, flow_token=flow_token, customer_phone=customer_phone)
 
         # Default fallback response for intermediate data exchanges
@@ -341,8 +819,20 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
     Supports both Multi-Bid Matrix (Retail, SHNI, BHNI with Kostak/SubjectTo) and legacy single-bid submissions.
     """
     try:
-        ipo_id = data.get("ipo_id")
-        if not ipo_id or str(ipo_id) == "0":
+        ipo_id = data.get("ipo_id") or data.get("default_ipo_id")
+        if not ipo_id or str(ipo_id) in ("0", "null", "None", ""):
+            from whatsapp.models import WhatsAppFlowConfig
+            cfg_temp = WhatsAppFlowConfig.objects.filter(id=1).first()
+            if cfg_temp and cfg_temp.selected_ipo_ids:
+                fallback_ipo = CurrentIpoName.objects.filter(id__in=cfg_temp.selected_ipo_ids, Active=True).first()
+                if fallback_ipo:
+                    ipo_id = str(fallback_ipo.id)
+            if not ipo_id or str(ipo_id) in ("0", "null", "None", ""):
+                fallback_ipo = CurrentIpoName.objects.filter(Active=True).order_by("-id").first()
+                if fallback_ipo:
+                    ipo_id = str(fallback_ipo.id)
+
+        if not ipo_id or str(ipo_id) in ("0", "null", "None", ""):
             return {
                 "screen": "COMPLETE",
                 "data": {
@@ -361,12 +851,14 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
                 }
             }
 
-        # Resolve broker and customer phone strictly
-        # The broker who owns the IPO is the absolute authority: orders for that IPO belong to that broker!
+        # Resolve broker and customer phone strictly according to Admin config
         from whatsapp.models import WhatsAppFlowConfig
         cfg = WhatsAppFlowConfig.objects.filter(id=1).first()
         broker_user, resolved_phone = resolve_broker_and_phone(flow_token, customer_phone)
-        owner_user = (ipo and ipo.user) or (cfg and cfg.selected_broker) or broker_user or get_default_user()
+        if cfg and cfg.broker_routing_mode == "selected_broker" and cfg.selected_broker:
+            owner_user = cfg.selected_broker
+        else:
+            owner_user = broker_user or (ipo and ipo.user) or (cfg and cfg.selected_broker) or get_default_user()
         group = get_customer_group(resolved_phone, owner_user)
 
         if not group:
@@ -380,7 +872,7 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
 
         # Validate and enforce allowed side (BUY / SELL)
         allowed_side_cfg = (cfg.allowed_sides if cfg else "BOTH").upper()
-        raw_side = (data.get("side") or "BUY").upper()
+        raw_side = (data.get("side") or data.get("default_side") or "BUY").upper()
         if allowed_side_cfg in ("BUY", "SELL"):
             side = allowed_side_cfg
         else:
@@ -408,26 +900,187 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
         fixed_rates = cfg.fixed_rates if (cfg and isinstance(cfg.fixed_rates, dict)) else {}
 
         bids_to_create = []
+        invalid_qty_errors = []
+        gm_ctx_check = _build_gm_context(cfg, owner_user, str(ipo.id), side)
 
-        # 1. Check Category Dropdown selection (Clean single-choice bidding)
+        _seg_key_map = {
+            ("RETAIL", "Kostak"): "retail_kostak",
+            ("RETAIL", "Subject To"): "retail_subject_to",
+            ("SHNI", "Kostak"): "shni_kostak",
+            ("SHNI", "Subject To"): "shni_subject_to",
+            ("BHNI", "Kostak"): "bhni_kostak",
+            ("BHNI", "Subject To"): "bhni_subject_to",
+        }
+
+        def _get_server_rate(seg_u, cat_s):
+            gm_meta = gm_ctx_check["cat_map"].get(f"{seg_u}:{cat_s}")
+            if gm_meta and float(gm_meta.get("rate") or 0) > 0:
+                return float(gm_meta["rate"])
+            fk = _seg_key_map.get((seg_u, cat_s))
+            if fk and float(fixed_rates.get(fk) or 0) > 0:
+                return float(fixed_rates[fk])
+            return 0.0
+
+        def _validate_lot_qty(raw_val, label):
+            if raw_val in (None, ""):
+                return 0.0
+            try:
+                q_num = float(raw_val)
+            except (ValueError, TypeError):
+                invalid_qty_errors.append(f"• {label}: invalid quantity '{raw_val}'")
+                return 0.0
+            if q_num < 0:
+                invalid_qty_errors.append(f"• {label}: negative quantity ({q_num:g}) is not allowed")
+                return 0.0
+            if q_num > 0 and not q_num.is_integer():
+                invalid_qty_errors.append(f"• {label}: fractional quantity ({q_num:g}) is not allowed; enter whole lots")
+                return 0.0
+            return q_num
+
+        is_partial_confirmed = (data.get("gm_action") == "gm_confirm_partial" or "valid_bids_json" in data)
+        if is_partial_confirmed and data.get("valid_bids_json"):
+            import json as _json
+            try:
+                parsed_valid = _json.loads(str(data.get("valid_bids_json")))
+                if isinstance(parsed_valid, list):
+                    for b in parsed_valid:
+                        if not isinstance(b, dict):
+                            continue
+                        b_seg = str(b.get("segment") or "").upper()
+                        b_cat = str(b.get("category") or "")
+                        b_qty = _validate_lot_qty(b.get("quantity"), f"{b_seg} {b_cat}")
+                        b_rate = float(b.get("rate") or 0)
+                        if is_fixed_mode:
+                            srv_r = _get_server_rate(b_seg, b_cat)
+                            if srv_r > 0:
+                                b_rate = srv_r
+                        if b_qty > 0 and b_rate > 0:
+                            bids_to_create.append({
+                                "segment": b_seg,
+                                "category": b_cat,
+                                "quantity": int(b_qty),
+                                "rate": b_rate,
+                                "strike_price": b.get("strike_price"),
+                            })
+            except Exception:
+                bids_to_create = []
+
+        # 1. Check Dual-Entry Kostak & Subject To (Tier + kostak_qty + subject_qty)
+        if not bids_to_create:
+            tier_val = str(data.get("tier") or data.get("default_tier") or "RETAIL").upper()
+            kostak_q = _validate_lot_qty(data.get("kostak_qty"), f"{tier_val} Kostak")
+            subject_q = _validate_lot_qty(data.get("subject_qty"), f"{tier_val} Subject To")
+            custom_r = float(data.get("rate") or 0)
+
+            k_rate = _get_server_rate(tier_val, "Kostak")
+            s_rate = _get_server_rate(tier_val, "Subject To")
+
+            if not is_fixed_mode and custom_r > 0:
+                if k_rate <= 0:
+                    k_rate = custom_r
+                if s_rate <= 0:
+                    s_rate = custom_r
+
+            if kostak_q > 0 and k_rate > 0:
+                bids_to_create.append({
+                    "segment": tier_val,
+                    "category": "Kostak",
+                    "quantity": int(kostak_q),
+                    "rate": k_rate,
+                    "strike_price": None
+                })
+
+            if subject_q > 0 and s_rate > 0:
+                bids_to_create.append({
+                    "segment": tier_val,
+                    "category": "Subject To",
+                    "quantity": int(subject_q),
+                    "rate": s_rate,
+                    "strike_price": None
+                })
+
+        # 1b. Check Premium / Call / Put Options bids
+        options_specs = [
+            ("PREMIUM", "Premium", "premium_qty", "premium_rate", None),
+            ("OPTIONS", "CALL", "call_qty", "call_rate", "call_strike"),
+            ("OPTIONS", "PUT", "put_qty", "put_rate", "put_strike"),
+        ]
+        missing_options_field = None
+        if not is_partial_confirmed:
+            for seg, cat, q_k, r_k, s_k in options_specs:
+                try:
+                    q_val = _validate_lot_qty(data.get(q_k), f"{seg} {cat}")
+                    r_val = float(data.get(r_k) or 0)
+                    s_val = str(data.get(s_k) or data.get(f"{s_k}_dd") or "").strip() if s_k else None
+                    srv_opt_r = _get_server_rate(seg, cat)
+                    if is_fixed_mode and srv_opt_r > 0:
+                        r_val = srv_opt_r
+                    elif r_val <= 0 and srv_opt_r > 0:
+                        r_val = srv_opt_r
+                    if q_val > 0:
+                        if r_val <= 0:
+                            missing_options_field = f"{cat} Rate"
+                            break
+                        if s_k and not s_val:
+                            missing_options_field = f"{cat} Strike Price"
+                            break
+                        bids_to_create.append({
+                            "segment": seg,
+                            "category": cat,
+                            "quantity": int(q_val),
+                            "rate": r_val,
+                            "strike_price": s_val,
+                        })
+                except (ValueError, TypeError):
+                    pass
+
+        if missing_options_field:
+            return {
+                "screen": "COMPLETE",
+                "data": {
+                    "confirmation_title": "Incomplete Options Bid",
+                    "confirmation_text": f"⚠️ Please enter a valid {missing_options_field} for your order."
+                }
+            }
+
+        # 2. Check Category Dropdown selection (Clean single-choice bidding fallback)
         bid_cat_raw = data.get("bid_category")
-        if bid_cat_raw and ":" in str(bid_cat_raw):
+        missing_open_rate = False
+        if not bids_to_create and bid_cat_raw and ":" in str(bid_cat_raw):
             try:
                 parts = str(bid_cat_raw).split(":")
-                seg = parts[0]
+                seg = parts[0].upper()
                 cat = parts[1]
-                fixed_r = float(parts[2]) if len(parts) > 2 and parts[2] else 0
 
-                q_val = float(data.get("quantity") or 0)
+                # In FIXED mode, always look up authoritative rate from server-side fixed_rates
+                seg_key_map = {
+                    ("RETAIL", "Kostak"): "retail_kostak",
+                    ("RETAIL", "Subject To"): "retail_subject_to",
+                    ("SHNI", "Kostak"): "shni_kostak",
+                    ("SHNI", "Subject To"): "shni_subject_to",
+                    ("BHNI", "Kostak"): "bhni_kostak",
+                    ("BHNI", "Subject To"): "bhni_subject_to",
+                }
+                server_rate_key = seg_key_map.get((seg, cat))
+                server_fixed_r = float(fixed_rates.get(server_rate_key) or 0) if server_rate_key else 0.0
+                if server_fixed_r <= 0 and len(parts) > 2 and parts[2]:
+                    server_fixed_r = float(parts[2])
+
+                q_val = _validate_lot_qty(data.get("quantity"), f"{seg} {cat}")
                 r_val = float(data.get("rate") or 0)
-                if is_fixed_mode or r_val <= 0:
-                    r_val = fixed_r
+                if is_fixed_mode:
+                    r_val = _get_server_rate(seg, cat) or server_fixed_r
+                elif r_val <= 0:
+                    if server_fixed_r > 0:
+                        r_val = server_fixed_r
+                    elif q_val > 0:
+                        missing_open_rate = True
 
                 if q_val > 0 and r_val > 0:
                     bids_to_create.append({
                         "segment": seg,
                         "category": cat,
-                        "quantity": q_val,
+                        "quantity": int(q_val),
                         "rate": r_val,
                         "strike_price": None
                     })
@@ -447,17 +1100,20 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
 
             for seg, cat, q_field, r_field, fixed_key in matrix_fields:
                 try:
-                    q_val = float(data.get(q_field) or 0)
+                    q_val = _validate_lot_qty(data.get(q_field), f"{seg} {cat}")
                     r_val = float(data.get(r_field) or 0)
-                    # If fixed mode and rate was not sent or is 0, enforce admin's fixed rate
-                    if is_fixed_mode and r_val <= 0:
-                        r_val = float(fixed_rates.get(fixed_key) or 0)
+                    srv_r = _get_server_rate(seg, cat)
+                    # In FIXED mode, always enforce authoritative server rate; in OPEN mode, fallback only if <= 0
+                    if is_fixed_mode and srv_r > 0:
+                        r_val = srv_r
+                    elif r_val <= 0 and srv_r > 0:
+                        r_val = srv_r
 
                     if q_val > 0 and r_val > 0:
                         bids_to_create.append({
                             "segment": seg,
                             "category": cat,
-                            "quantity": q_val,
+                            "quantity": int(q_val),
                             "rate": r_val,
                             "strike_price": None
                         })
@@ -467,20 +1123,43 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
         # Legacy fallback if no matrix fields were provided
         if not bids_to_create:
             try:
-                q_val = float(data.get("quantity") or 0)
+                l_seg = (data.get("segment") or "RETAIL").upper()
+                l_cat = data.get("category") or "Kostak"
+                q_val = _validate_lot_qty(data.get("quantity"), f"{l_seg} {l_cat}")
                 r_val = float(data.get("rate") or 0)
+                if is_fixed_mode:
+                    srv_r = _get_server_rate(l_seg, l_cat)
+                    if srv_r > 0:
+                        r_val = srv_r
                 if q_val > 0 and r_val > 0:
                     bids_to_create.append({
-                        "segment": (data.get("segment") or "RETAIL").upper(),
-                        "category": data.get("category") or "Kostak",
-                        "quantity": q_val,
+                        "segment": l_seg,
+                        "category": l_cat,
+                        "quantity": int(q_val),
                         "rate": r_val,
                         "strike_price": data.get("strike_price")
                     })
             except (ValueError, TypeError):
                 pass
 
+        if invalid_qty_errors:
+            return {
+                "screen": "COMPLETE",
+                "data": {
+                    "confirmation_title": "Invalid Quantity",
+                    "confirmation_text": "⚠️ Please enter valid whole-number lot quantities (1 or more):\n\n" + "\n".join(invalid_qty_errors)
+                }
+            }
+
         if not bids_to_create:
+            if missing_open_rate:
+                return {
+                    "screen": "COMPLETE",
+                    "data": {
+                        "confirmation_title": "Rate Required",
+                        "confirmation_text": "⚠️ Please enter your bidding rate per lot. Open-pricing orders require both quantity and rate."
+                    }
+                }
             return {
                 "screen": "COMPLETE",
                 "data": {
@@ -489,21 +1168,100 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
                 }
             }
 
-        # 3. Guard against excessive lot quantities (DoS / Memory exhaustion protection)
-        for bid in bids_to_create:
-            if bid["quantity"] > 5000:
-                return {
-                    "screen": "COMPLETE",
-                    "data": {
-                        "confirmation_title": "Quantity Exceeded",
-                        "confirmation_text": "Error: Maximum allowed quantity per bid is 5,000 lots. Please enter a valid lot size."
-                    }
+        # 3. Validate ALL bids together (collect all errors + support CONFIRM_PARTIAL)
+        if gm_ctx_check.get("is_expired"):
+            return {
+                "screen": "COMPLETE",
+                "data": {
+                    "confirmation_title": "Offer Closed",
+                    "confirmation_text": f"⏳ Sorry, the bidding window for {ipo.IPOName} ({side}) has expired."
                 }
+            }
 
-        # 4. Double-Submission / Idempotency protection (within 10 seconds)
+        from django.db import connection
+        valid_bids = []
+        rejected_reasons = []
+
+        # Query current live pool_qty per category for validation
+        live_pools = {}
+        try:
+            with connection.cursor() as cur:
+                cur.execute(
+                    "SELECT order_category, investor_type, strike_price, pool_qty "
+                    "FROM whatsapp_campaign_rates "
+                    "WHERE broker_id = %s AND ipo_id = %s AND order_type = %s AND active = 1",
+                    [owner_user.id, ipo.id, side],
+                )
+                for o_cat, inv_t, st_p, p_qty in cur.fetchall():
+                    live_pools[(str(inv_t).upper(), str(o_cat), str(st_p or ""))] = float(p_qty or 0)
+        except Exception:
+            pass
+
+        for bid in bids_to_create:
+            cat_code = f"{bid['segment']}:{bid['category']}"
+            cat_meta = gm_ctx_check["cat_map"].get(cat_code)
+            label = cat_meta["title"] if cat_meta else f"{bid['segment']} {bid['category']}"
+            qty_req = float(bid["quantity"])
+
+            if qty_req > 5000:
+                rejected_reasons.append(f"• {label}: {int(qty_req)} requested (max 5,000 lots)")
+                continue
+
+            max_b = float(cat_meta.get("max_bid", 0)) if cat_meta else 0.0
+            strike_key = str(bid.get("strike_price") or "")
+            pool_avail = live_pools.get(
+                (str(bid["segment"]).upper(), str(bid["category"]), strike_key),
+                live_pools.get((str(bid["segment"]).upper(), str(bid["category"]), ""), 0.0)
+            )
+
+            # Check effective limits (report exact remaining pool / max bid)
+            if pool_avail > 0 and qty_req > pool_avail:
+                if max_b > 0 and max_b < pool_avail:
+                    rejected_reasons.append(f"• {label}: {int(qty_req)} requested (max {int(max_b)} per order, {int(pool_avail)} remaining)")
+                else:
+                    rejected_reasons.append(f"• {label}: {int(qty_req)} requested (only {int(pool_avail)} remaining)")
+                continue
+
+            if max_b > 0 and qty_req > max_b:
+                rejected_reasons.append(f"• {label}: {int(qty_req)} requested (max {int(max_b)} per order)")
+                continue
+
+            valid_bids.append(bid)
+
+        if not valid_bids:
+            return {
+                "screen": "COMPLETE",
+                "data": {
+                    "confirmation_title": "Order Could Not Be Placed",
+                    "confirmation_text": "⚠️ No orders could be placed due to the following limits:\n\n" + "\n".join(rejected_reasons)
+                }
+            }
+
+        if rejected_reasons and not is_partial_confirmed:
+            import json as _json
+            valid_lines = [
+                f"• {b['segment']} {b['category']}: {int(b['quantity'])} @ ₹{b['rate']}"
+                for b in valid_bids
+            ]
+            return {
+                "screen": "CONFIRM_PARTIAL",
+                "data": {
+                    "order_context_banner": f"{ipo.IPOName} • {side} Order",
+                    "valid_summary": "\n".join(valid_lines),
+                    "rejected_summary": "\n".join(rejected_reasons),
+                    "valid_bids_json": _json.dumps(valid_bids),
+                    "side": side,
+                    "ipo_id": str(ipo.id),
+                    "remark": clean_remark,
+                }
+            }
+
+        bids_to_create = valid_bids
+
+        # 4. Double-Submission / Idempotency protection (within 10 seconds, midnight-safe)
         first_bid = bids_to_create[0]
-        recent_time = (now - timezone.timedelta(seconds=10)).time()
-        recent_dup = Order.objects.filter(
+        recent_dt = now - timezone.timedelta(seconds=10)
+        dup_qs = Order.objects.filter(
             user=owner_user,
             OrderGroup=group,
             OrderIPOName=ipo,
@@ -512,9 +1270,15 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
             InvestorType=first_bid["segment"],
             Quantity=first_bid["quantity"],
             Rate=first_bid["rate"],
-            OrderDate=order_date,
-            OrderTime__gte=recent_time
-        ).first()
+        )
+        if recent_dt.date() == order_date:
+            recent_dup = dup_qs.filter(OrderDate=order_date, OrderTime__gte=recent_dt.time()).first()
+        else:
+            from django.db.models import Q
+            recent_dup = dup_qs.filter(
+                Q(OrderDate=order_date, OrderTime__gte=timezone.datetime.min.time()) |
+                Q(OrderDate=recent_dt.date(), OrderTime__gte=recent_dt.time())
+            ).first()
 
         if recent_dup:
             logger.info(f"Duplicate submission detected within 10s: returning existing Order #{recent_dup.id}")
@@ -526,13 +1290,124 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
                 }
             }
 
-        # 5. Create Order and OrderDetail records atomically
+        # 5. Atomic Quota Check + Order & OrderDetail creation
         from django.db import transaction
+        from django.db.models import Sum
         created_orders = []
         pre_open_price = getattr(ipo, "PreOpenPrice", 0) or 0
 
+        total_cap_val = fixed_rates.get("total_lots")
+        total_cap = None
+        if total_cap_val is not None and str(total_cap_val).strip() != "":
+            try:
+                parsed_cap = float(total_cap_val)
+                if parsed_cap > 0:
+                    total_cap = parsed_cap
+            except (ValueError, TypeError):
+                total_cap = None
+
         with transaction.atomic():
+            # 5a. Per-Category Pool Quota Check & Atomic Decrement (whatsapp_campaign_rates)
+            from django.db import connection
+            pool_updates = []
+            try:
+                with connection.cursor() as cur:
+                    for bid in bids_to_create:
+                        strike_val = str(bid.get("strike_price") or "").strip()
+                        rate_row = None
+                        if strike_val:
+                            cur.execute(
+                                "SELECT id, pool_qty FROM whatsapp_campaign_rates "
+                                "WHERE broker_id = %s AND ipo_id = %s AND order_type = %s "
+                                "AND order_category = %s AND investor_type = %s AND strike_price = %s AND active = 1 "
+                                "ORDER BY id DESC LIMIT 1 FOR UPDATE",
+                                [owner_user.id, ipo.id, side, bid["category"], bid["segment"], strike_val],
+                            )
+                            rate_row = cur.fetchone()
+                        if not rate_row:
+                            cur.execute(
+                                "SELECT id, pool_qty FROM whatsapp_campaign_rates "
+                                "WHERE broker_id = %s AND ipo_id = %s AND order_type = %s "
+                                "AND order_category = %s AND investor_type = %s AND active = 1 "
+                                "ORDER BY id DESC LIMIT 1 FOR UPDATE",
+                                [owner_user.id, ipo.id, side, bid["category"], bid["segment"]],
+                            )
+                            rate_row = cur.fetchone()
+                        if rate_row:
+                            rate_row_id, current_pool = rate_row[0], float(rate_row[1] or 0)
+                            if current_pool > 0:
+                                if bid["quantity"] > current_pool:
+                                    return {
+                                        "screen": "COMPLETE",
+                                        "data": {
+                                            "confirmation_title": "Quantity Exceeded",
+                                            "confirmation_text": f"⚠️ Sorry, only {int(current_pool)} lot(s) remain available for {bid['segment']} {bid['category']}. Your order for {int(bid['quantity'])} lots could not be placed."
+                                        }
+                                    }
+                                new_pool = max(0.0, current_pool - float(bid["quantity"]))
+                                new_active = 1 if new_pool > 0 else 0
+                                pool_updates.append((new_pool, new_active, rate_row_id))
+
+                    for new_pool, new_active, rate_row_id in pool_updates:
+                        cur.execute(
+                            "UPDATE whatsapp_campaign_rates SET pool_qty = %s, active = %s WHERE id = %s",
+                            [new_pool, new_active, rate_row_id],
+                        )
+            except Exception as pool_err:
+                logger.debug(f"Campaign pool_qty check skipped: {pool_err}")
+
+            if total_cap is not None:
+                # Lock IPO row to serialize concurrent quota checks
+                CurrentIpoName.objects.select_for_update().get(id=ipo.id)
+                sold_agg = Order.objects.filter(
+                    OrderIPOName=ipo,
+                    OrderType=side,
+                    OrderDate=order_date,
+                    Active=True
+                ).aggregate(total=Sum("Quantity"))
+                sold_lots = float(sold_agg["total"] or 0)
+                remaining_lots = max(0.0, total_cap - sold_lots)
+                total_requested_lots = sum(b["quantity"] for b in bids_to_create)
+
+                if remaining_lots <= 0:
+                    return {
+                        "screen": "COMPLETE",
+                        "data": {
+                            "confirmation_title": "Campaign Sold Out",
+                            "confirmation_text": f"🔴 Sorry, all {int(total_cap)} lots for {ipo.IPOName} have already been allocated."
+                        }
+                    }
+
+                if total_requested_lots > remaining_lots:
+                    return {
+                        "screen": "COMPLETE",
+                        "data": {
+                            "confirmation_title": "Quantity Exceeded",
+                            "confirmation_text": f"⚠️ Sorry, only {int(remaining_lots)} lot(s) remain available for this campaign. Your order for {int(total_requested_lots)} lots could not be placed. Please submit again with a quantity of {int(remaining_lots)} or fewer."
+                        }
+                    }
+
             for bid in bids_to_create:
+                bid_method = str(bid["strike_price"]) if bid.get("strike_price") else None
+                if bid_method is None and bid["category"] == "Subject To":
+                    # Respect Admin's Prem? tick from whatsapp_campaign_rates if present
+                    try:
+                        with connection.cursor() as cur_m:
+                            cur_m.execute(
+                                "SELECT strike_price FROM whatsapp_campaign_rates "
+                                "WHERE broker_id = %s AND ipo_id = %s AND order_type = %s "
+                                "AND order_category = %s AND investor_type = %s "
+                                "ORDER BY id DESC LIMIT 1",
+                                [owner_user.id, ipo.id, side, bid["category"], bid["segment"]],
+                            )
+                            m_row = cur_m.fetchone()
+                            if m_row is not None:
+                                bid_method = str(m_row[0]).strip() if m_row[0] else None
+                            else:
+                                bid_method = "Premium"
+                    except Exception:
+                        bid_method = "Premium"
+
                 order = Order.objects.create(
                     user=owner_user,
                     OrderGroup=group,
@@ -545,13 +1420,13 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
                     OrderDate=order_date,
                     OrderTime=order_time,
                     InvestorType=bid["segment"],
-                    Method="Premium" if bid["category"] == "Subject To" else (str(bid["strike_price"]) if bid["strike_price"] else None),
+                    Method=bid_method,
                     Active=True,
                     remark=remark_dict,
                 )
 
                 qty_int = int(bid["quantity"])
-                if qty_int > 0:
+                if qty_int > 0 and bid["segment"] not in ("PREMIUM", "OPTIONS"):
                     OrderDetail.objects.bulk_create([
                         OrderDetail(
                             user=owner_user,
@@ -572,12 +1447,12 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
         ]
         bids_summary_text = "\n".join(bids_summary_lines)
 
-        # Broadcast real-time WebSocket notification to Broker dashboard
-        try:
-            import asyncio
-            from app.websocket_manager import manager as ws_manager
-            for o in created_orders:
-                order_payload = {
+        # Collect WebSocket notifications (dispatched on FastAPI's main event loop by webhook.py)
+        ws_events = [
+            {
+                "event": "NEW_FLOW_ORDER",
+                "broker_id": owner_user.id,
+                "payload": {
                     "order_id": o.id,
                     "customer_name": o.OrderGroup.GroupName if o.OrderGroup else "Customer",
                     "ipo_name": o.OrderIPOName.IPOName if o.OrderIPOName else "",
@@ -588,18 +1463,10 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
                     "quantity": float(o.Quantity),
                     "time": o.OrderTime.strftime("%I:%M:%S %p"),
                     "date": str(o.OrderDate),
-                }
-                try:
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        asyncio.run_coroutine_threadsafe(
-                            ws_manager.broadcast("NEW_FLOW_ORDER", order_payload, broker_id=owner_user.id),
-                            loop
-                        )
-                except Exception:
-                    pass
-        except Exception as ws_err:
-            logger.debug(f"WebSocket live alert skip: {ws_err}")
+                },
+            }
+            for o in created_orders
+        ]
 
         # Send WhatsApp Confirmation & Status Image asynchronously in background
         target_phone = resolved_phone or getattr(group, "MobileNo", "")
@@ -664,7 +1531,7 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
 
                 threading.Thread(
                     target=async_send_notifications,
-                    args=(clean_phone, created_orders, side, ipo, group, order_date, order_time, remark_text, bids_summary_text),
+                    args=(clean_phone, created_orders, side, ipo, group, order_date, order_time, clean_remark, bids_summary_text),
                     daemon=True
                 ).start()
 
@@ -679,7 +1546,8 @@ def process_order_placement(data: dict, flow_token: str = None, customer_phone: 
             "data": {
                 "confirmation_title": "Order Placed Successfully",
                 "confirmation_text": flow_confirmation
-            }
+            },
+            "_ws_events": ws_events,
         }
 
     except Exception as e:

@@ -14,16 +14,20 @@ class WhatsAppClient:
         self.api_version = settings.WHATSAPP_API_VERSION or "v21.0"
         self.base_url = f"{GRAPH_API_BASE}/{self.api_version}/{self.phone_number_id}"
 
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self, access_token: Optional[str] = None) -> Dict[str, str]:
         return {
-            "Authorization": f"Bearer {self.access_token}",
+            "Authorization": f"Bearer {access_token or self.access_token}",
             "Content-Type": "application/json",
         }
 
-    async def send_text_message(self, to_phone: str, text: str) -> Dict[str, Any]:
+    def _messages_url(self, phone_number_id: Optional[str] = None) -> str:
+        pid = phone_number_id or self.phone_number_id
+        return f"{GRAPH_API_BASE}/{self.api_version}/{pid}/messages"
+
+    async def send_text_message(self, to_phone: str, text: str, access_token: Optional[str] = None, phone_number_id: Optional[str] = None) -> Dict[str, Any]:
         """Sends a text message to a customer's WhatsApp number."""
         clean_phone = to_phone.replace("+", "").replace(" ", "").replace("-", "")
-        url = f"{self.base_url}/messages"
+        url = self._messages_url(phone_number_id)
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
@@ -33,7 +37,7 @@ class WhatsAppClient:
         }
         
         async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.post(url, headers=self._get_headers(), json=payload)
+            response = await client.post(url, headers=self._get_headers(access_token), json=payload)
             data = response.json()
             if response.status_code >= 400:
                 logger.error(f"Error sending WhatsApp text: {data}")
@@ -121,10 +125,10 @@ class WhatsAppClient:
             logger.warning(f"Failed to mark message {message_id} as read: {e}")
             return False
 
-    async def get_media_url(self, media_id: str) -> Optional[str]:
+    async def get_media_url(self, media_id: str, access_token: Optional[str] = None) -> Optional[str]:
         """Retrieves direct download URL for received media ID."""
         url = f"{GRAPH_API_BASE}/{self.api_version}/{media_id}"
-        headers = {"Authorization": f"Bearer {self.access_token}"}
+        headers = {"Authorization": f"Bearer {access_token or self.access_token}"}
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 response = await client.get(url, headers=headers)
@@ -135,9 +139,9 @@ class WhatsAppClient:
             logger.warning(f"Failed to get media URL for {media_id}: {e}")
         return None
 
-    async def download_media(self, media_url: str, save_path: str) -> bool:
+    async def download_media(self, media_url: str, save_path: str, access_token: Optional[str] = None) -> bool:
         """Downloads media from WhatsApp and saves it to a local path."""
-        headers = {"Authorization": f"Bearer {self.access_token}"}
+        headers = {"Authorization": f"Bearer {access_token or self.access_token}"}
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 response = await client.get(media_url, headers=headers)

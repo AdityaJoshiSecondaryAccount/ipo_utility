@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
@@ -7,12 +8,15 @@ from sqlalchemy import select, desc, func, text
 from sqlalchemy.orm import selectinload
 
 from ..database import get_db
-from ..models import Contact, Conversation, Message, CannedResponse, WhatsAppFlowConfig, utcnow
+from ..models import Contact, Conversation, Message, CannedResponse, WhatsAppFlowConfig, WhatsAppAccount, WhatsAppCampaignRate, utcnow
 from ..schemas import (
     ConversationResponse, MessageResponse, MessageCreate,
     CannedResponseItem, CannedResponseCreate, OutboundLogCreate,
     ContactUpdate, ContactResponse,
-    FlowConfigResponse, FlowConfigUpdate, BrokerItem, IpoItem
+    FlowConfigResponse, FlowConfigUpdate, BrokerItem, IpoItem,
+    GroupItem, BroadcastCampaignRequest, BroadcastCampaignResponse,
+    EmbeddedSignupCompleteRequest, WhatsAppAccountResponse,
+    CampaignRateBulkSaveRequest, CampaignRateUpdateRequest, CampaignRateResponse
 )
 from ..whatsapp_client import whatsapp_client
 from ..websocket_manager import manager
@@ -208,33 +212,86 @@ class FlowRequest(BaseModel):
     template_name: str = "place_ipo_order"
     broker_id: Optional[int] = None
 
+def _build_flow_token(broker_id: Optional[int], clean_phone: str, app_secret: str = "") -> str:
+    """Builds a flow_token, signing with HMAC-SHA256 when WHATSAPP_APP_SECRET is set."""
+    import hmac, hashlib, time
+    b_str = str(broker_id or "")
+    if app_secret and b_str:
+        ts = str(int(time.time()))
+        sig = hmac.new(app_secret.encode("utf-8"), f"{b_str}:{clean_phone}:{ts}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+        return f"{b_str}:{clean_phone}:{ts}:{sig}"
+    return f"{b_str}:{clean_phone}" if b_str else clean_phone
+
+
+_PHONE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _get_phone_lock(clean_phone: str) -> asyncio.Lock:
+    lock = _PHONE_LOCKS.get(clean_phone)
+    if lock is None:
+        lock = asyncio.Lock()
+        _PHONE_LOCKS[clean_phone] = lock
+    return lock
+
+
+async def _get_or_create_contact_and_conv(
+    db: AsyncSession,
+    clean_phone: str,
+    resolved_name: Optional[str] = None,
+):
+    """Safely find or create Contact & Conversation without duplicate-row races."""
+    async with _get_phone_lock(clean_phone):
+        stmt = (
+            select(Contact)
+            .where(Contact.phone_number == clean_phone)
+            .order_by(Contact.id.asc())
+            .limit(1)
+        )
+        contact = (await db.execute(stmt)).scalars().first()
+        if not contact:
+            contact = Contact(
+                phone_number=clean_phone,
+                name=resolved_name or f"+{clean_phone}",
+            )
+            db.add(contact)
+            await db.flush()
+        elif resolved_name and (
+            not contact.name
+            or contact.name.startswith("+")
+            or contact.name == clean_phone
+        ):
+            contact.name = resolved_name
+            await db.flush()
+
+        c_stmt = (
+            select(Conversation)
+            .where(Conversation.contact_id == contact.id)
+            .order_by(Conversation.id.asc())
+            .limit(1)
+        )
+        conv = (await db.execute(c_stmt)).scalars().first()
+        if not conv:
+            conv = Conversation(contact_id=contact.id)
+            db.add(conv)
+            await db.flush()
+
+        return contact, conv
+
+
 @router.post("/messages/send-flow")
 async def send_flow_template(
     flow_req: FlowRequest,
     db: AsyncSession = Depends(get_db)
 ):
+    from ..config import settings
     clean_phone = flow_req.phone_number.replace("+", "").replace(" ", "").replace("-", "")
-    token_val = f"{flow_req.broker_id}:{clean_phone}" if flow_req.broker_id else clean_phone
-    
+    token_val = _build_flow_token(flow_req.broker_id, clean_phone, settings.WHATSAPP_APP_SECRET)
+
     # 1. Find or create Contact & Conversation
-    stmt = select(Contact).where(Contact.phone_number == clean_phone)
-    result = await db.execute(stmt)
-    contact = result.scalar_one_or_none()
-    if not contact:
-        contact = Contact(phone_number=clean_phone, name=f"+{clean_phone}")
-        db.add(contact)
-        await db.flush()
-        
-    stmt = select(Conversation).where(Conversation.contact_id == contact.id)
-    result = await db.execute(stmt)
-    conv = result.scalar_one_or_none()
-    if not conv:
-        conv = Conversation(contact_id=contact.id)
-        db.add(conv)
-        await db.flush()
+    contact, conv = await _get_or_create_contact_and_conv(db, clean_phone)
 
     import httpx
-    from app.config import settings
+    from ..config import settings
     url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
     headers = {
         "Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}",
@@ -262,10 +319,10 @@ async def send_flow_template(
             "action": {
                 "name": "flow",
                 "parameters": {
-                    "mode": "draft",
+                    **({"mode": "draft"} if settings.WHATSAPP_FLOW_MODE == "draft" else {}),
                     "flow_message_version": "3",
                     "flow_token": token_val,
-                    "flow_id": "1032833092921731",
+                    "flow_id": settings.WHATSAPP_FLOW_ID,
                     "flow_cta": "Place IPO Order",
                     "flow_action": "navigate",
                     "flow_action_payload": {
@@ -371,21 +428,7 @@ async def send_message(
     clean_phone = msg_in.phone_number.replace("+", "").replace(" ", "").replace("-", "")
     
     # 1. Find or create Contact & Conversation
-    stmt = select(Contact).where(Contact.phone_number == clean_phone)
-    result = await db.execute(stmt)
-    contact = result.scalar_one_or_none()
-    if not contact:
-        contact = Contact(phone_number=clean_phone, name=f"+{clean_phone}")
-        db.add(contact)
-        await db.flush()
-        
-    stmt = select(Conversation).where(Conversation.contact_id == contact.id)
-    result = await db.execute(stmt)
-    conv = result.scalar_one_or_none()
-    if not conv:
-        conv = Conversation(contact_id=contact.id)
-        db.add(conv)
-        await db.flush()
+    contact, conv = await _get_or_create_contact_and_conv(db, clean_phone)
 
     # 2. Call WhatsApp Cloud API
     wamid = None
@@ -569,24 +612,7 @@ async def _log_outbound(log_in: OutboundLogCreate, db: AsyncSession):
             logger.warning(f"Failed to lookup GroupDetail name for {clean_phone}: {e}")
 
     # 1. Find or create Contact & Conversation
-    stmt = select(Contact).where(Contact.phone_number == clean_phone)
-    result = await db.execute(stmt)
-    contact = result.scalar_one_or_none()
-    if not contact:
-        contact = Contact(phone_number=clean_phone, name=resolved_name or f"+{clean_phone}")
-        db.add(contact)
-        await db.flush()
-    elif resolved_name and (not contact.name or contact.name.startswith("+") or contact.name == clean_phone):
-        contact.name = resolved_name
-        await db.flush()
-        
-    stmt = select(Conversation).where(Conversation.contact_id == contact.id)
-    result = await db.execute(stmt)
-    conv = result.scalar_one_or_none()
-    if not conv:
-        conv = Conversation(contact_id=contact.id)
-        db.add(conv)
-        await db.flush()
+    contact, conv = await _get_or_create_contact_and_conv(db, clean_phone, resolved_name)
 
     # 3. Store message in Database
     now = utcnow()
@@ -803,6 +829,13 @@ async def get_flow_config(db: AsyncSession = Depends(get_db)):
             for row in fb_res.fetchall()
         ]
 
+    fr = config.fixed_rates or {}
+    total_lots_val = fr.get("total_lots")
+    try:
+        total_lots_int = int(total_lots_val) if total_lots_val is not None and str(total_lots_val).strip() != "" else None
+    except (ValueError, TypeError):
+        total_lots_int = None
+
     return FlowConfigResponse(
         id=config.id,
         broker_routing_mode=config.broker_routing_mode,
@@ -811,7 +844,8 @@ async def get_flow_config(db: AsyncSession = Depends(get_db)):
         selected_ipo_ids=config.selected_ipo_ids or [],
         pricing_mode=config.pricing_mode,
         is_rate_editable=bool(config.is_rate_editable),
-        fixed_rates=config.fixed_rates or {},
+        total_lots=total_lots_int,
+        fixed_rates=fr,
         updated_by=config.updated_by,
         updated_at=config.updated_at,
         brokers=brokers,
@@ -839,7 +873,15 @@ async def update_flow_config(
     config.selected_ipo_ids = payload.selected_ipo_ids
     config.pricing_mode = payload.pricing_mode
     config.is_rate_editable = payload.is_rate_editable
-    config.fixed_rates = payload.fixed_rates
+
+    # Save total_lots into fixed_rates dictionary so no schema migration is required
+    fr = dict(payload.fixed_rates or {})
+    if payload.total_lots is not None:
+        fr["total_lots"] = payload.total_lots
+    elif "total_lots" in fr:
+        pass
+    config.fixed_rates = fr
+
     config.updated_by = payload.updated_by or "admin"
     config.updated_at = utcnow()
 
@@ -902,4 +944,511 @@ async def get_active_ipos(
         ipos = [IpoItem(id=row[0], name=row[1], active=True) for row in fb_res.fetchall()]
         
     return ipos
+
+
+@router.get("/groups", response_model=List[GroupItem])
+async def get_broker_groups(
+    broker_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieves active groups/brokers with valid mobile numbers."""
+    if not broker_id:
+        cfg_res = await db.execute(select(WhatsAppFlowConfig.selected_broker_id).where(WhatsAppFlowConfig.id == 1))
+        broker_id = cfg_res.scalar_one_or_none() or 56
+
+    query = text(
+        "SELECT id, GroupName, MobileNo, Active "
+        "FROM home_groupdetail "
+        "WHERE user_id = :bid AND Active = 1 AND MobileNo IS NOT NULL AND TRIM(MobileNo) != '' "
+        "ORDER BY GroupName ASC"
+    )
+    res = await db.execute(query, {"bid": broker_id})
+    groups = [
+        GroupItem(id=row[0], name=row[1] or f"Group {row[0]}", mobile=str(row[2]).strip(), active=bool(row[3]))
+        for row in res.fetchall()
+    ]
+    if not groups:
+        # Fallback to all active groups
+        fb_query = text(
+            "SELECT id, GroupName, MobileNo, Active "
+            "FROM home_groupdetail "
+            "WHERE Active = 1 AND MobileNo IS NOT NULL AND TRIM(MobileNo) != '' "
+            "ORDER BY GroupName ASC LIMIT 100"
+        )
+        fb_res = await db.execute(fb_query)
+        groups = [
+            GroupItem(id=row[0], name=row[1] or f"Group {row[0]}", mobile=str(row[2]).strip(), active=bool(row[3]))
+            for row in fb_res.fetchall()
+        ]
+    return groups
+
+
+@router.post("/campaigns/broadcast-flow", response_model=BroadcastCampaignResponse)
+async def broadcast_flow_campaign(
+    campaign_req: BroadcastCampaignRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Broadcasts a WhatsApp Flow order campaign to selected groups/brokers."""
+    import httpx
+    from ..config import settings
+
+    target_phones = []
+
+    # 1. Fetch mobile numbers from group_ids
+    if campaign_req.group_ids:
+        placeholders = ", ".join(f":gid_{i}" for i in range(len(campaign_req.group_ids)))
+        params = {f"gid_{i}": gid for i, gid in enumerate(campaign_req.group_ids)}
+        g_query = text(
+            f"SELECT id, GroupName, MobileNo FROM home_groupdetail WHERE id IN ({placeholders})"
+        )
+        g_res = await db.execute(g_query, params)
+        for row in g_res.fetchall():
+            m = str(row[2]).strip()
+            if m:
+                target_phones.append({"group_id": row[0], "name": row[1], "phone": m})
+
+    # 2. Add custom phones
+    for p in (campaign_req.custom_phones or []):
+        p_clean = str(p).strip()
+        if p_clean:
+            target_phones.append({"group_id": None, "name": f"+{p_clean}", "phone": p_clean})
+
+    if not target_phones:
+        raise HTTPException(status_code=400, detail="No valid target phone numbers found in selected groups.")
+
+    broker_id = campaign_req.broker_id or 56
+    flow_id = campaign_req.flow_id or settings.WHATSAPP_FLOW_ID
+    flow_cta = campaign_req.cta_text or "Place IPO Order"
+    header_text = campaign_req.header_text or "IPO Utility"
+    body_text = campaign_req.body_text or "Tap the button below to view active IPOs and place your order."
+
+    # Use broker's own Coexistence WhatsAppAccount if connected, otherwise global .env
+    acc_stmt = select(WhatsAppAccount).where(WhatsAppAccount.broker_id == broker_id, WhatsAppAccount.is_active == True)
+    acc = (await db.execute(acc_stmt)).scalar_one_or_none()
+    active_phone_id = acc.phone_number_id if acc else settings.WHATSAPP_PHONE_NUMBER_ID
+    active_token = acc.access_token if acc else settings.WHATSAPP_ACCESS_TOKEN
+
+    url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{active_phone_id}/messages"
+    headers = {
+        "Authorization": f"Bearer {active_token}",
+        "Content-Type": "application/json"
+    }
+
+    sent_count = 0
+    failed_count = 0
+    details = []
+
+    async with httpx.AsyncClient(timeout=15) as http_client:
+        for item in target_phones:
+            raw_phone = item["phone"]
+            clean_phone = "".join(ch for ch in raw_phone if ch.isdigit())
+            if len(clean_phone) == 10:
+                clean_phone = "91" + clean_phone
+            elif clean_phone.startswith("0") and len(clean_phone) == 11:
+                clean_phone = "91" + clean_phone[1:]
+
+            token_val = _build_flow_token(broker_id, clean_phone, settings.WHATSAPP_APP_SECRET)
+
+            # Find or create Contact & Conversation safely (race-free)
+            contact, conv = await _get_or_create_contact_and_conv(
+                db, clean_phone, item["name"] or f"+{clean_phone}"
+            )
+            if contact.broker_id is None:
+                contact.broker_id = broker_id
+            if conv.broker_id is None:
+                conv.broker_id = broker_id
+            await db.flush()
+
+            interactive_payload = {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": clean_phone,
+                "type": "interactive",
+                "interactive": {
+                    "type": "flow",
+                    "header": {
+                        "type": "text",
+                        "text": header_text
+                    },
+                    "body": {
+                        "text": body_text
+                    },
+                    "footer": {
+                        "text": "Instant Order Entry"
+                    },
+                    "action": {
+                        "name": "flow",
+                        "parameters": {
+                            **({"mode": "draft"} if settings.WHATSAPP_FLOW_MODE == "draft" else {}),
+                            "flow_message_version": "3",
+                            "flow_token": token_val,
+                            "flow_id": flow_id,
+                            "flow_cta": flow_cta,
+                            "flow_action": "navigate",
+                            "flow_action_payload": {
+                                "screen": "START"
+                            }
+                        }
+                    }
+                }
+            }
+
+            template_obj = {
+                "name": campaign_req.template_name,
+                "language": {"code": "en"},
+            }
+            if campaign_req.template_name not in ("ipo_order_flow_v1", "ipo_order_flow_v2") and settings.WHATSAPP_FLOW_MODE != "draft":
+                template_obj["components"] = [
+                    {
+                        "type": "button",
+                        "sub_type": "flow",
+                        "index": "0",
+                        "parameters": [
+                            {
+                                "type": "action",
+                                "action": {
+                                    "flow_token": token_val
+                                }
+                            }
+                        ]
+                    }
+                ]
+
+            template_payload = {
+                "messaging_product": "whatsapp",
+                "to": clean_phone,
+                "type": "template",
+                "template": template_obj,
+            }
+
+            wamid = None
+            status = "sent"
+            error_msg = None
+
+            try:
+                resp = await http_client.post(url, headers=headers, json=interactive_payload)
+                if not resp.is_success:
+                    resp = await http_client.post(url, headers=headers, json=template_payload)
+
+                if not resp.is_success:
+                    status = "failed"
+                    error_msg = resp.text
+                    failed_count += 1
+                else:
+                    data = resp.json()
+                    wamid = data.get("messages", [{}])[0].get("id")
+                    sent_count += 1
+            except Exception as e:
+                status = "failed"
+                error_msg = str(e)
+                failed_count += 1
+
+            now = utcnow()
+            new_msg = Message(
+                conversation_id=conv.id,
+                broker_id=broker_id,
+                wamid=wamid,
+                direction="outbound",
+                message_type="flow",
+                text=f"[{header_text}] {body_text}",
+                status=status,
+                error_message=error_msg,
+                timestamp=now
+            )
+            db.add(new_msg)
+
+            conv.last_message_text = f"[{flow_cta}] {header_text}"
+            conv.last_message_time = now
+            conv.last_message_status = status
+
+            details.append({
+                "name": item["name"],
+                "phone": clean_phone,
+                "status": status,
+                "wamid": wamid,
+                "error": error_msg
+            })
+
+    await db.commit()
+
+    return BroadcastCampaignResponse(
+        status="completed",
+        total_targets=len(target_phones),
+        sent_count=sent_count,
+        failed_count=failed_count,
+        details=details
+    )
+
+
+@router.get("/whatsapp-accounts", response_model=List[WhatsAppAccountResponse])
+async def list_whatsapp_accounts(
+    broker_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db)
+):
+    """Lists connected multi-tenant WhatsApp Business Accounts."""
+    stmt = select(WhatsAppAccount).where(WhatsAppAccount.is_active == True)
+    if broker_id is not None:
+        stmt = stmt.where(WhatsAppAccount.broker_id == broker_id)
+    res = await db.execute(stmt.order_by(WhatsAppAccount.id.desc()))
+    return res.scalars().all()
+
+
+@router.post("/embedded-signup/complete", response_model=WhatsAppAccountResponse)
+async def complete_embedded_signup(
+    req: EmbeddedSignupCompleteRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Exchanges Meta Embedded Signup OAuth code for a business token, subscribes the app to the WABA,
+    and saves the connected phone_number_id + waba_id per broker for Coexistence & multi-tenancy.
+    """
+    import httpx
+    from ..config import settings
+
+    broker_id = req.broker_id or 1
+    access_token = settings.WHATSAPP_ACCESS_TOKEN
+
+    # 1. Exchange authorization code for access token if code + app secret are provided
+    if req.code and settings.WHATSAPP_APP_SECRET:
+        token_url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/oauth/access_token"
+        params = {
+            "client_id": settings.WHATSAPP_APP_ID,
+            "client_secret": settings.WHATSAPP_APP_SECRET,
+            "code": req.code,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                t_resp = await client.get(token_url, params=params)
+                if t_resp.is_success:
+                    exchanged = t_resp.json().get("access_token")
+                    if exchanged:
+                        access_token = exchanged
+                else:
+                    logger.warning(f"Embedded Signup token exchange failed: {t_resp.text}")
+        except Exception as exc:
+            logger.error(f"Embedded Signup token exchange error: {exc}")
+
+    waba_id = req.waba_id or settings.WHATSAPP_BUSINESS_ACCOUNT_ID
+    phone_number_id = req.phone_number_id or settings.WHATSAPP_PHONE_NUMBER_ID
+
+    # 2. Subscribe our app to the newly connected WABA webhooks
+    if waba_id and access_token:
+        sub_url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{waba_id}/subscribed_apps"
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                s_resp = await client.post(
+                    sub_url,
+                    headers={"Authorization": f"Bearer {access_token}"}
+                )
+                logger.info(f"WABA {waba_id} subscribed_apps response: {s_resp.status_code} {s_resp.text}")
+        except Exception as exc:
+            logger.warning(f"Could not subscribe WABA {waba_id}: {exc}")
+
+    # 3. Upsert WhatsAppAccount record
+    stmt = select(WhatsAppAccount).where(WhatsAppAccount.phone_number_id == str(phone_number_id))
+    res = await db.execute(stmt)
+    account = res.scalar_one_or_none()
+
+    if account:
+        account.broker_id = broker_id
+        account.waba_id = str(waba_id)
+        account.access_token = access_token
+        account.coexistence_enabled = req.coexistence_enabled
+        account.is_active = True
+        if req.display_phone_number:
+            account.display_phone_number = req.display_phone_number
+        if req.business_name:
+            account.business_name = req.business_name
+    else:
+        account = WhatsAppAccount(
+            broker_id=broker_id,
+            waba_id=str(waba_id),
+            phone_number_id=str(phone_number_id),
+            display_phone_number=req.display_phone_number,
+            business_name=req.business_name,
+            access_token=access_token,
+            coexistence_enabled=req.coexistence_enabled,
+            is_active=True,
+        )
+        db.add(account)
+
+    await db.commit()
+    await db.refresh(account)
+    return account
+
+
+# --- Normalized Per-IPO / BUY-SELL Campaign Rates (Broker Tools Parity) ---
+
+def _parse_optional_dt(val: Optional[str]) -> Optional[datetime]:
+    if not val or not str(val).strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(str(val).strip())
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+@router.get("/campaign-rates", response_model=List[CampaignRateResponse])
+async def list_campaign_rates(
+    broker_id: Optional[int] = Query(None),
+    ipo_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db)
+):
+    """Lists normalized rate rules for the Rate Dashboard."""
+    stmt = select(WhatsAppCampaignRate)
+    if broker_id is not None:
+        stmt = stmt.where(WhatsAppCampaignRate.broker_id == broker_id)
+    if ipo_id is not None:
+        stmt = stmt.where(WhatsAppCampaignRate.ipo_id == ipo_id)
+    res = await db.execute(stmt.order_by(desc(WhatsAppCampaignRate.id)))
+    return res.scalars().all()
+
+
+@router.post("/campaign-rates/bulk", response_model=List[CampaignRateResponse])
+async def save_campaign_rates_bulk(
+    payload: CampaignRateBulkSaveRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Creates or updates per-(IPO, BUY/SELL, Category, Investor) rate rules."""
+    exp_dt = _parse_optional_dt(payload.expires_at)
+    ipo_name = payload.ipo_name
+    if not ipo_name:
+        r_ipo = await db.execute(text("SELECT IpoName FROM home_currentiponame WHERE id = :iid"), {"iid": payload.ipo_id})
+        ipo_name = r_ipo.scalar_one_or_none() or f"IPO #{payload.ipo_id}"
+
+    saved_items = []
+    for row in payload.rows:
+        if row.rate <= 0:
+            continue
+        o_type = row.order_type.upper()
+        inv_type = row.investor_type.upper()
+        stmt = select(WhatsAppCampaignRate).where(
+            WhatsAppCampaignRate.broker_id == payload.broker_id,
+            WhatsAppCampaignRate.ipo_id == payload.ipo_id,
+            WhatsAppCampaignRate.order_type == o_type,
+            WhatsAppCampaignRate.order_category == row.order_category,
+            WhatsAppCampaignRate.investor_type == inv_type,
+            WhatsAppCampaignRate.strike_price == (row.strike_price or None),
+        )
+        existing = (await db.execute(stmt)).scalar_one_or_none()
+        if existing:
+            existing.ipo_name = ipo_name
+            existing.rate = float(row.rate)
+            existing.pool_qty = float(row.pool_qty or 0)
+            existing.max_bid_qty = float(row.max_bid_qty or 0)
+            existing.expires_at = exp_dt
+            existing.active = bool(row.active)
+            existing.updated_at = utcnow()
+            saved_items.append(existing)
+        else:
+            item = WhatsAppCampaignRate(
+                broker_id=payload.broker_id,
+                ipo_id=payload.ipo_id,
+                ipo_name=ipo_name,
+                order_type=o_type,
+                order_category=row.order_category,
+                investor_type=inv_type,
+                rate=float(row.rate),
+                pool_qty=float(row.pool_qty or 0),
+                max_bid_qty=float(row.max_bid_qty or 0),
+                strike_price=row.strike_price or None,
+                expires_at=exp_dt,
+                active=bool(row.active),
+            )
+            db.add(item)
+            saved_items.append(item)
+
+    await db.commit()
+    for it in saved_items:
+        await db.refresh(it)
+    return saved_items
+
+
+@router.patch("/campaign-rates/{rate_id}", response_model=CampaignRateResponse)
+async def update_campaign_rate(
+    rate_id: int,
+    payload: CampaignRateUpdateRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Updates an individual rate rule from the Rate Dashboard."""
+    stmt = select(WhatsAppCampaignRate).where(WhatsAppCampaignRate.id == rate_id)
+    item = (await db.execute(stmt)).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Rate rule not found")
+
+    if payload.rate is not None:
+        item.rate = float(payload.rate)
+    if payload.pool_qty is not None:
+        item.pool_qty = float(payload.pool_qty)
+    if payload.max_bid_qty is not None:
+        item.max_bid_qty = float(payload.max_bid_qty)
+    if payload.strike_price is not None:
+        item.strike_price = payload.strike_price or None
+    if payload.active is not None:
+        item.active = bool(payload.active)
+    if payload.expires_at is not None:
+        item.expires_at = _parse_optional_dt(payload.expires_at)
+    item.updated_at = utcnow()
+
+    await db.commit()
+    await db.refresh(item)
+    return item
+
+
+@router.delete("/campaign-rates/{rate_id}")
+async def delete_campaign_rate(
+    rate_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Deletes a rate rule from the Rate Dashboard."""
+    stmt = select(WhatsAppCampaignRate).where(WhatsAppCampaignRate.id == rate_id)
+    item = (await db.execute(stmt)).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Rate rule not found")
+    await db.delete(item)
+    await db.commit()
+    return {"status": "deleted", "id": rate_id}
+
+
+@router.get("/flows")
+async def list_meta_flows(
+    broker_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db)
+):
+    """Fetches available WhatsApp Flows (id, name, status) from Meta Graph API for the active WABA."""
+    import httpx
+    from ..config import settings
+
+    waba_id = settings.WHATSAPP_BUSINESS_ACCOUNT_ID
+    token = settings.WHATSAPP_ACCESS_TOKEN
+
+    if broker_id:
+        acc_stmt = select(WhatsAppAccount).where(WhatsAppAccount.broker_id == broker_id, WhatsAppAccount.is_active == True)
+        acc = (await db.execute(acc_stmt)).scalar_one_or_none()
+        if acc:
+            waba_id = acc.waba_id
+            token = acc.access_token
+
+    url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{waba_id}/flows?fields=id,name,status,categories"
+    flows = []
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url, headers={"Authorization": f"Bearer {token}"})
+            if resp.is_success:
+                flows = resp.json().get("data", [])
+            else:
+                logger.warning(f"Meta flows fetch returned {resp.status_code}: {resp.text}")
+    except Exception as exc:
+        logger.warning(f"Could not fetch Meta flows: {exc}")
+
+    if not flows:
+        flows = [{"id": settings.WHATSAPP_FLOW_ID, "name": "Default IPO Flow", "status": settings.WHATSAPP_FLOW_MODE.upper()}]
+
+    return {"waba_id": waba_id, "flows": flows}
+
+
+
 

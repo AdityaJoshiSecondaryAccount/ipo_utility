@@ -1,15 +1,17 @@
 import logging
 import os
+import hmac
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy import text
 
 from .config import settings
-from .database import init_db
+from .database import init_db, engine, AsyncSessionLocal
 from .websocket_manager import manager
 from .routes import webhook, conversations, media
 
@@ -55,6 +57,7 @@ async def lifespan(app: FastAPI):
     logger.info("IPO Utility WhatsApp Inbox running on http://localhost:%s", settings.PORT)
     yield
     logger.info("Shutting down IPO Utility WhatsApp Inbox...")
+    await engine.dispose()
 
 app = FastAPI(
     title="IPO Utility WhatsApp Inbox API",
@@ -63,13 +66,57 @@ app = FastAPI(
 )
 
 # CORS configuration
+_ALLOWED_ORIGINS = [
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://hostinger.ipoutility.in",
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+_PUBLIC_CHAT_API_PREFIXES = (
+    "/chat-api/webhook",
+    "/chat-api/whatsapp/webhook",
+    "/chat-api/flow-endpoint",
+    "/chat-api/whatsapp/flow-endpoint",
+)
+
+
+@app.middleware("http")
+async def require_django_session_or_internal_secret(request: Request, call_next):
+    path = request.url.path
+    if request.method == "OPTIONS" or not path.startswith("/chat-api/"):
+        return await call_next(request)
+    if any(path.startswith(p) for p in _PUBLIC_CHAT_API_PREFIXES):
+        return await call_next(request)
+
+    internal_secret = request.headers.get("X-Internal-Secret", "")
+    expected_secret = settings.WHATSAPP_APP_SECRET or settings.WHATSAPP_WEBHOOK_VERIFY_TOKEN
+    if expected_secret and internal_secret and hmac.compare_digest(internal_secret, expected_secret):
+        return await call_next(request)
+
+    session_key = request.cookies.get("sessionid", "")
+    if session_key:
+        try:
+            async with AsyncSessionLocal() as sess:
+                res = await sess.execute(
+                    text("SELECT 1 FROM django_session WHERE session_key = :sk AND expire_date > UTC_TIMESTAMP() LIMIT 1"),
+                    {"sk": session_key},
+                )
+                if res.scalar_one_or_none() is not None:
+                    return await call_next(request)
+        except Exception as exc:
+            logger.warning(f"Session auth check failed: {exc}")
+
+    return JSONResponse({"detail": "Authentication required"}, status_code=401)
 
 # Register backend API and webhook routes
 app.include_router(webhook.router)

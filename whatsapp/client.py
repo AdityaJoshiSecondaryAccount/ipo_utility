@@ -21,7 +21,11 @@ def _log_outbound_to_fastapi(phone_number, text, msg_type="text", media_url=None
             "status": "sent"
         }
         try:
-            requests.post(url, json=payload, timeout=5)
+            headers = {}
+            secret = getattr(settings, "WHATSAPP_APP_SECRET", "") or getattr(settings, "WHATSAPP_WEBHOOK_VERIFY_TOKEN", "")
+            if secret:
+                headers["X-Internal-Secret"] = secret
+            requests.post(url, json=payload, headers=headers, timeout=5)
         except Exception as e:
             logger.warning(f"Failed to sync outbound message to FastAPI: {e}")
 
@@ -323,7 +327,7 @@ def send_document_message(phone_number, media_id=None, image_url=None, caption=N
         )
     return res
 
-def send_ipo_flow_to_user(phone_number, log_to_fastapi=True, flow_id="1032833092921731", broker_id=None):
+def send_ipo_flow_to_user(phone_number, log_to_fastapi=True, flow_id=None, broker_id=None):
     """
     Sends the WhatsApp Flow to the user.
     Attempts interactive flow first, and falls back to template if configured.
@@ -333,7 +337,30 @@ def send_ipo_flow_to_user(phone_number, log_to_fastapi=True, flow_id="1032833092
     url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
     headers = _get_api_headers("application/json")
     clean_phone = phone_number.replace("+", "").replace(" ", "").replace("-", "")
-    token_val = f"{broker_id}:{clean_phone}" if broker_id else str(clean_phone)
+    resolved_flow_id = str(flow_id or getattr(settings, "WHATSAPP_FLOW_ID", "1032833092921731"))
+    flow_mode = getattr(settings, "WHATSAPP_FLOW_MODE", "draft")
+    app_secret = getattr(settings, "WHATSAPP_APP_SECRET", "")
+
+    if broker_id and app_secret:
+        import hmac, hashlib, time
+        ts = str(int(time.time()))
+        sig = hmac.new(app_secret.encode("utf-8"), f"{broker_id}:{clean_phone}:{ts}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+        token_val = f"{broker_id}:{clean_phone}:{ts}:{sig}"
+    else:
+        token_val = f"{broker_id}:{clean_phone}" if broker_id else str(clean_phone)
+
+    flow_params = {
+        "flow_message_version": "3",
+        "flow_token": token_val,
+        "flow_id": resolved_flow_id,
+        "flow_cta": "Place IPO Order",
+        "flow_action": "navigate",
+        "flow_action_payload": {
+            "screen": "START"
+        }
+    }
+    if flow_mode == "draft":
+        flow_params["mode"] = "draft"
 
     # 1. Try sending interactive flow
     interactive_payload = {
@@ -355,17 +382,7 @@ def send_ipo_flow_to_user(phone_number, log_to_fastapi=True, flow_id="1032833092
             },
             "action": {
                 "name": "flow",
-                "parameters": {
-                    "mode": "draft",
-                    "flow_message_version": "3",
-                    "flow_token": token_val,
-                    "flow_id": str(flow_id),
-                    "flow_cta": "Place IPO Order",
-                    "flow_action": "navigate",
-                    "flow_action_payload": {
-                        "screen": "START"
-                    }
-                }
+                "parameters": flow_params
             }
         }
     }
