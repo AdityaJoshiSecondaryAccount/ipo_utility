@@ -3,6 +3,7 @@
 
 {% block css %}
 {% load static %}
+<link rel="stylesheet" href="{% static 'flatpickr/flatpickr.min.css' %}">
 <link rel="stylesheet" href="{% static 'DataTables/css/bootstrap.min.css' %}">
 <link rel="stylesheet" href="{% static 'DataTables/css/dataTables.bootstrap5.min.css' %}">
 <link rel="stylesheet" href="{% static 'DataTables/css/buttons.bootstrap5.min.css' %}">
@@ -12,1765 +13,391 @@
 
 {% comment %} <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css"> {% endcomment %}
 <style>
-    
-    /* --- Table and form styling --- */
-    #example th{
-        width: 10% !important;
+    /* Accounting page. One fluid layout: the grids and flex rows wrap by themselves, and the table
+       keeps its look at every size and scrolls sideways inside .acc-dt-scroll when it doesn't fit. */
+    :root {
+        --acc-border: #dee2e6;
+        --acc-muted: #6c757d;
+        --acc-head: rgb(182, 182, 158);
+        --acc-radius: 8px;
+        --acc-control: 38px;
+    }
+    .accounting-page {
+        padding-top: calc(var(--acc-nav-height, 56px) + 8px);
+        padding-bottom: 24px;
+    }
+
+    .acc-title {
+        margin: 0 0 12px;
+        padding-bottom: 6px;
+        border-bottom: 2px solid #e9ecef;
+        color: #000;
+        font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2.2rem);
+        font-weight: 500;
         text-align: center;
     }
-    #example tbody td {
-        line-height: 40px;   /* row height */
-        vertical-align: middle; /* center text vertically */
+
+    /* Filters and actions */
+    .acc-toolbar {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        /* margin-bottom: 8px; */
     }
-    #example_filter{
-        float: right;
-        width: 50% !important;
-        position: absolute;
-        top: 3% !important;
-        left: 50% ;
+    .acc-filter-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+        gap: 12px;
+        align-items: end;
     }
-    .fm{
-        margin-bottom: -26px;
+    .acc-field {
+        min-width: 0;
     }
-    #example th{
-        width: 15% !important;
-        text-align: center;
+    .acc-field .form-label {
+        margin-bottom: 4px;
+        color: #495057;
+        font-size: 0.9rem;
+        font-weight: 600;
     }
-    
-    #example_length{
-        margin-top:1% !important;
+    .acc-field .form-select,
+    .acc-field .form-control {
+        width: 100%;
+        height: 38px;
     }
-    
-    .row.dt-row {
-        top: -23px; 
+    .acc-field-actions .btn {
+        display: block;
+        width: 100%;
+        height: 38px;
     }
-    .flex-wrap {
-        position: relative !important;
-        margin-top: -71px !important; 
-        left: 49% ;
+    .acc-actions,
+    .acc-dt-top {
+        padding: 8px 12px;
+        border: 1px solid var(--acc-border);
+        border-radius: var(--acc-radius);
+        border-top: 0px;
+        border-bottom : 2px solid #e4e4e4;
     }
-    .buttons-colvis{
-        width: 95px;
-        left:-11px;
+    .acc-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        border-top: 2px solid #e4e4e4;
+        gap: 8px 24px;
     }
-    .form-control-sm {
-        border: 0.3px solid black;
-        {% comment %} height:30px !important; {% endcomment %}
+    .acc-toggles {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 24px;
     }
-    .custom-select {
-        border: 0.3px solid black;
-        height:37px !important;
+    .acc-toggles .form-check-label {
+        font-size: 0.9rem;
     }
-    .buttons-collection{
-        height: 35px;
+    .acc-toggles .form-check-input {
+        cursor: pointer;
     }
-    .dropdown-menu {
+    .acc-buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .acc-buttons .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: var(--acc-control);
+        padding: 0 14px;
+        white-space: nowrap;
+    }
+    .acc-buttons .btn i {
+        margin-right: 6px;
+    }
+
+    /* Totals: Total Credit | value | Total Debit | value | Total Amount | value.
+       The 1px gaps show the background through, so the dividers also work when the strip wraps. */
+    .acc-dt-summary {
+        flex: 1 1 500px;
+        min-width: 0;
+    }
+    .acc-summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1px;
+        border: 1px solid var(--acc-border);
+        border-radius: 6px;
+        background: var(--acc-border);
+        overflow: hidden;
+    }
+    .acc-summary-item {
+        display: flex;
+        flex: 1 1 auto;
+        gap: 1px;
+    }
+    .acc-summary-label,
+    .acc-summary-value {
+        display: flex;
+        flex: 1 1 auto;
+        align-items: center;
+        justify-content: center;
+        min-height: var(--acc-control);
+        padding: 0 10px;
+        background: #fff;
+        font-size: 0.9rem;
+        white-space: nowrap;
+    }
+    .acc-summary-label {
+        color: var(--acc-muted);
+    }
+    .acc-summary-value {
+        font-weight: 600;
+    }
+    .acc-summary-value.is-positive {
+        color: #198754;
+    }
+    .acc-summary-value.is-negative {
+        color: #dc3545;
+    }
+
+    /* Table controls (see `dom` in the DataTable set-up) */
+    .acc-dt-top,
+    .acc-dt-bottom {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 16px;
+    }
+    .acc-dt-top {
+        margin-bottom: 12px;
+    }
+    .acc-dt-bottom {
+        margin-top: 10px;
+    }
+    .acc-dt-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 16px;
+    }
+    .accounting-page .dataTables_length label,
+    .accounting-page .dataTables_filter label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+    }
+    .accounting-page .dataTables_length select {
+        width: auto;
+        height: var(--acc-control);
+        padding: 0 6px;
+        border: 1px solid #ced4da;
+        border-radius: 6px;
+        background-color: #fff;
+    }
+    .accounting-page .dt-buttons .btn {
+        height: var(--acc-control);
+    }
+    .accounting-page .dataTables_filter input {
+        width: 220px;
+        max-width: 100%;
+        height: var(--acc-control);
+        margin: 0;
+    }
+    .accounting-page .dataTables_paginate .pagination {
+        flex-wrap: wrap;
+        margin: 0;
+    }
+    .dt-button-collection.dropdown-menu {
         min-width: 7rem !important;
         margin-top: 0 !important;
         background-color: #6c757d;
     }
-    .tb{
-        position: absolute !important;
-        top: -0.5rem !important;
-        left: 59% !important;
+    .acc-dt-top > .dataTables_filter {
+        margin-left: auto;
     }
-    .tb{
-        width: 41.2% !important;
+    .acc-dt-scroll {
+        overflow-x: auto;
     }
-    .tbl{
-        width: 100% !important;
+
+    /* Table */
+    #example {
+        min-width: 1000px;
     }
-    .tld{
-        margin-left: 0.5px;
-        width: 100% !important;
+    #example,
+    table.fixedHeader-floating.dataTable {
+        margin: 0 !important;
     }
-    .cw {
-        margin-left: 0px;
-        width: 554px ; 
+    #example thead th,
+    .fixedHeader-floating thead th {
+        width: 15%;
+        padding: 0.5rem !important;   /* DataTables pads sortable headers differently in its floating copy */
+        border: 1px solid #e3e6f0;
+        border-bottom: 2px solid #e3e6f0;
+        background-color: var(--acc-head);
+        text-align: center;
+        white-space: nowrap;
+        vertical-align: middle;
     }
-    .custom-width {
-        margin-left: 0px !important;
-        right : 0px !important;
-        width: 1206px !important; 
+    #example tbody td {
+        padding: 0.5rem;
+        border: 1px solid #e3e6f0;
+        text-align: center;
+        vertical-align: middle;
+        white-space: normal;
+        overflow-wrap: anywhere;
     }
-    table.dataTable {
-        margin-bottom: 0px !important;
+    #example tbody td[data-order] {
+        white-space: nowrap;
     }
-    #trans_group {
-        appearance: auto;           /* show default OS arrow */
-        -webkit-appearance: auto;   /* for Safari/Chrome */
-        -moz-appearance: auto;      /* for Firefox */
-        background-image: none !important; /* remove any custom icon override */
-        padding-right: 20px !important; /* space for default arrow */
+    #example .accounting-selection,
+    .fixedHeader-floating .accounting-selection {
+        position: relative;
+        box-sizing: border-box;
+        width: 44px;
+        min-width: 44px;
+        max-width: 44px;
+        cursor: pointer;
     }
-    #trans_amount_type {
-        appearance: auto;
-        -webkit-appearance: auto;
-        -moz-appearance: auto;
-        background-image: none !important;
+    #example .accounting-selection .form-check-input,
+    .fixedHeader-floating .accounting-selection .form-check-input {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        float: none;
+        margin: 0;
+        cursor: pointer;
+        background-color: #eef1f4;
+        border: 1.5px solid var(--acc-muted);
+        opacity: 1;
     }
+    #example .accounting-selection .form-check-input:checked,
+    .fixedHeader-floating .accounting-selection .form-check-input:checked {
+        background-color: #0d6efd;
+        border-color: #0d6efd;
+    }
+    #example .bulk-transfer-label {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+    }
+    #example .bulk-transfer-toggle {
+        display: inline-flex;
+        flex: none;
+        width: 24px;
+        height: 24px;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border: 1px solid var(--acc-muted);
+        border-radius: 3px;
+        color: #343a40;
+        background: #fff;
+        cursor: pointer;
+    }
+    #example .bulk-transfer-toggle:hover {
+        color: #fff;
+        background: var(--acc-muted);
+    }
+    #example .bulk-transfer-toggle i {
+        font-size: 0.7rem;
+        transition: transform 0.15s ease;
+    }
+    #example .bulk-transfer-toggle[aria-expanded="true"] i {
+        transform: rotate(90deg);
+    }
+    #example tr.bulk-transfer-group-open > td:first-child,
+    #example tr.bulk-transfer-detail-open > td:first-child {
+        border-left: 3px solid #343a40;
+    }
+    #example tr.bulk-transfer-group-open > td:last-child,
+    #example tr.bulk-transfer-detail-open > td:last-child {
+        border-right: 3px solid #343a40;
+    }
+    #example tr.bulk-transfer-group-open > td {
+        border-top: 3px solid #343a40;
+    }
+    #example tr.bulk-transfer-detail-last > td {
+        border-bottom: 3px solid #343a40;
+    }
+
+    /* Shared with the payment modals on this page */
+    .form-control {
+        border: 1px solid #d1d3e2;
+        border-radius: 0.35rem;
+        padding: 0.375rem 0.75rem;
+        font-size: 0.9rem;
+    }
+    .form-control:focus {
+        border-color: #bac8f3;
+        box-shadow: 0 0 0 0.2rem rgba(78, 115, 223, 0.25);
+    }
+    .modal-xl {
+        max-width: min(90%, 1400px);
+    }
+    #trans_group,
+    #trans_amount_type,
     #trans_ipo {
         appearance: auto;
         -webkit-appearance: auto;
         -moz-appearance: auto;
         background-image: none !important;
     }
-    
-    #accounting_table_wrapper 
-    { 
-        margin-top: 4% !important; 
-    }
-    #accounting_table th 
-    { text-align: center; white-space: nowrap; cursor: pointer; }
-    .table-hover tbody tr:hover 
-    { 
-        background-color: rgba(0,0,0,0.02); 
-    }
-    .selected 
-    { 
-        background-color: #e9ecef !important; font-weight: bold; 
-    }
-    .filters 
-    { 
-        background:#f8f9fa; padding:15px; 
-        border-radius:5px; 
-        margin-bottom:20px; 
-        box-shadow:0 0.15rem 0.5rem rgba(0,0,0,0.1);
-    }
-    .CDTAB{
-        float: right;
-        left: 99%;
-        margin-top: -39px; 
-        margin-right: -50%;
-    }
-    .jvbut{
-        float: left;
-        top: 65px;
-    }
-    .AB{
-        width:  55% !important;
-    }
-    .filter-row 
-    { display:flex; flex-wrap:wrap; gap:15px; margin-bottom:10px; }
-    .filter-group 
-    { flex:1; min-width:200px; }
-    .search-box { position: relative; margin-bottom: 20px; }
-    .search-box input { padding-left:35px; width:100%; }
-    .search-box i { position:absolute; left:12px; top:10px; color:#6c757d; }
-    .table th, .table td { border:1px solid #e3e6f0; padding:0.5rem; }
-    .table thead th { border-bottom:2px solid #e3e6f0; background-color: rgb(182,182,158);}
-    .table-responsive { margin-top:20px; }
-    .modal-xl { max-width: 90%; }
-    /* Form styling */
-    .form-control { border:1px solid #d1d3e2; border-radius:0.35rem; padding:0.375rem 0.75rem; font-size:0.9rem; }
-    .form-control:focus { border-color:#bac8f3; box-shadow:0 0 0 0.2rem rgba(78,115,223,0.25);}
-    .filters {
-        background:#f8f9fa;
-        padding:15px;
-        border-radius:5px;
-        margin:20px 0;   /* Add vertical spacing */
-        margin-top: 40px;  /* Extra top space */
-        box-shadow:0 0.15rem 0.5rem rgba(0,0,0,0.1);
-    }
-    /* Add this to your styles section or CSS file */
-    #accounting-controls {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 1rem;
-        flex-wrap: wrap;
-        gap: 1rem;
+    #trans_group {
+        padding-right: 20px !important;
     }
 
-    #accounting-controls .export-buttons {
-        display: flex;
-        gap: 0.5rem;
-        flex-wrap: wrap;
-    }
-
-    #accounting-controls .pagination-info {
-        display: flex;
-        align-items: center;
-        gap: 1rem;
-    }
-
-    #accounting-controls .page-size-selector {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-    }
-
-    /* Style for the export buttons */
-    #accounting-controls .btn-export {
-        padding: 0.25rem 0.5rem;
-        font-size: 0.875rem;
-        display: inline-flex;
-        align-items: center;
-        gap: 0.25rem;
-    }
-
-    /* Make the page size selector more compact */
-    #accounting-controls select {
-        padding: 0.25rem 0.5rem;
-        font-size: 0.875rem;
-        height: auto;
-    }
-    
-
-    /* Responsive adjustments */
-    @media (max-width: 992px) {
-        #accounting-controls {
-            flex-direction: column;
-            align-items: stretch;
-        }
-        
-        #accounting-controls > div {
+    /* Phones: full-width search and two action buttons per line */
+    @media (max-width: 767.98px) {
+        .acc-buttons {
             width: 100%;
-            justify-content: space-between;
+        }
+        .acc-buttons .btn {
+            flex: 1 1 40%;
+        }
+        .acc-dt-top > .dataTables_filter,
+        .acc-dt-top > .dataTables_filter label {
+            width: 100%;
+        }
+        .accounting-page .dataTables_filter input {
+            flex: 1;
+            width: auto;
+        }
+        .acc-dt-bottom {
+            justify-content: center;
+            text-align: center;
         }
     }
-
-    /* 250% Zoom Level Fixes */
-    @media screen and (min-resolution: 250dpi) and (max-resolution: 300dpi),
-           screen and (-webkit-min-device-pixel-ratio: 2.5) and (-webkit-max-device-pixel-ratio: 3),
-           screen and (min--moz-device-pixel-ratio: 2.5) and (max--moz-device-pixel-ratio: 3) {
-        
-        /* Adjust container and spacing */
-        .container-fluid.fc {
-            padding: 0 10px;
-            max-width: 100%;
-            zoom: 0.9; /* Slightly reduce zoom to fit content */
-        }
-        
-        /* Adjust buttons and controls */
-        #accounting-controls {
-            flex-wrap: wrap;
-            gap: 0.5rem;
-            padding: 0.5rem;
-        }
-        
-        /* Adjust table responsiveness */
-        .table-responsive {
-            overflow-x: auto;
-            -webkit-overflow-scrolling: touch;
-            -ms-overflow-style: -ms-autohiding-scrollbar;
-        }
-        
-        /* Fix modal positioning */
-        .modal-dialog {
-            margin: 0.5rem auto;
-            max-width: 95%;
-        }
-        
-        /* Adjust form controls */
-        .form-control, .form-select, .btn {
-            font-size: 0.9rem;
-            padding: 0.25rem 0.5rem;
-        }
-        
-        /* Fix header and navigation */
-        .navbar {
-            padding: 0.25rem 0.5rem;
-        }
-        
-        /* Adjust filters section */
-        .filters {
-            padding: 0.5rem;
-            margin: 0.5rem 0;
-        }
-        
-        /* Fix DataTables elements */
-        .dataTables_wrapper .dataTables_length,
-        .dataTables_wrapper .dataTables_filter,
-        .dataTables_wrapper .dataTables_info,
-        .dataTables_wrapper .dataTables_paginate {
-            font-size: 0.85rem;
-        }
-    }
-    
-    /* Additional zoom level handling */
-    @media screen and (min-resolution: 300dpi),
-           screen and (-webkit-min-device-pixel-ratio: 3),
-           screen and (min--moz-device-pixel-ratio: 3) {
-        /* Further adjustments for higher zoom levels */
-        .container-fluid.fc {
-            zoom: 0.8;
-        }
-        
-        .table-responsive {
-            font-size: 0.9em;
-        }
-    }
-
-    @media (min-width: 7612px){
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 160px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-                    margin-top: 42px;
-        }
-        .flex-wrap {
-            left: 51% !important;
-        }
-        .CDTAB{
-            margin-top: -43px !important;
-            font-size: 15px !important;
-        }
-    }
-    @media (min-width: 4501px) and (max-width: 7612px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 68%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 41% !important;
-            padding-top: 2% !important;
-         }
-         .slr{
-            margin-top: -1% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 0% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 3806px) and (max-width: 4500px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 68%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 41% !important;
-            padding-top: 1% !important;
-         }
-         .slr{
-            margin-top: -1% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 0% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 2538px) and (max-width: 3805px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 68%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 41% !important;
-            padding-top: 1% !important;
-         }
-         .slr{
-            margin-top: -1% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 0% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 2116px) and (max-width: 2537px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  90% !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 74%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 41% !important;
-         }
-         .slr{
-            margin-top: 0% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 0% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 1884px) and (max-width: 2115px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  90% !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 74%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 41% !important;
-         }
-         .slr{
-            margin-top: 0% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 0% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 1758px) and (max-width: 1883px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 74%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 44% !important;
-         }
-         .slr{
-            margin-top: 2% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 1% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 1541px) and (max-width: 1757px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  85% !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 74%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 44% !important;
-         }
-         .slr{
-            margin-top: 1% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 1% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-        hr {
-            border: none;
-            border: 1px solid #000;  /* vertical line */
-            width: 100%%;                     /* no horizontal size */
-            margin: 0 auto;               /* center if needed */
-        }
-    }
-    @media (min-width: 1485px) and (max-width: 1540px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 74%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 42% !important;
-         }
-         .slr{
-            margin-top: 2% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 1% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 1316px) and (max-width: 1484px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-            margin-top: 42px;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -79% !important;
-            top: 74%;
-         }
-        .CDTAB{
-            margin-bottom: 1% !important;
-            margin-top: -3% !important;
-            margin-right: 44% !important;
-         }
-         .slr{
-            margin-top: 2% !important;
-            {% comment %} margin-left: 1% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 1% !important;
-            left: 50%;
-         } 
-         #example_length{
-            margin-bottom: -3% !important;
-         }
-         .fl{
-            margin-top: 4% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 1214px) and (max-width: 1315px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-                    margin-top: 42px;
-        }
-        .slr{
-            margin-bottom: 89px !important;
-            margin-left: 1% !important;
-         }
-        .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 58% !important;
-         }
-         .fl{
-            margin-top: 6% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }.flex-wrap{
-            right: 55px !important;
-            left: -34% !important;
-            top: 36%;
-         }
-          #example_length{
-            margin-bottom: -2% !important;
-         }
-         #example_filter{
-            margin-top: 0% !important;
-            left: 46%;
-         }
-    }
-    @media (min-width: 1158px) and (max-width: 1213px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-                    margin-top: 42px;
-        }
-        .flex-wrap {
-            left: 36% !important;
-        }
-        .CDTAB{
-            margin-bottom: 0% !important;
-            margin-right: 56% !important;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: -34% !important;
-            top: 36%;
-         }.fl{
-            margin-top: 6% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 1137px) and (max-width: 1157px) {
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-                    margin-top: 42px;
-        }
-        .flex-wrap {
-            left: 36% !important;
-        }
-        .CDTAB{
-            margin-bottom: 0% !important;
-            margin-right: 56% !important;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: -34% !important;
-            top: 36%;
-         }
-         .fl{
-            margin-top: 6% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 1074px) and (max-width: 1136px) {
-        .flex-wrap {
-            left: 36% !important;
-        }
-        .CDTAB{
-            margin-bottom: 0% !important;
-            margin-right: 56% !important;
-         }
-        #example_filter{
-            left: 50% !important;
-        }
-        .fl{
-            margin-top: 6% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-        .jvbut{
-            {% comment %} width:40% {% endcomment %}
-            margin-top: -10px;
-            top: 55px !important; 
-            left: 82px !important;
-            {% comment %} width: 21%; {% endcomment %}
-        }
-        .CD{
-            right: 15px !important;
-            {% comment %} margin-right: 180px !important; {% endcomment %}
-        }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            left: 14%;
-            width:  182px !important;
-                    margin-top: 42px;
-        }
-        .slr{
-            margin-bottom: 89px !important;
-            margin-left: 1% !important;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: -34% !important;
-            top: 36%;
-         }
-         #example_length{
-            margin-bottom: -2% !important;
-         }
-         
-    }
-    @media (min-width: 977px) and (max-width: 1073px) {
-        .fl{
-            margin-top: 6% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-        .jvbut{
-            {% comment %} width:33%; {% endcomment %}
-            top: 61px !important;
-            left: 6% !important;
-         }
-        .CD{
-            right: 15px !important;
-            {% comment %} margin-right: 180px !important; {% endcomment %}
-        }
-        .slr{
-            margin-bottom: 89px !important;
-            margin-left: 1% !important;
-         }
-        .AB{
-            margin-right: 37px !important;
-            width:  183px !important;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -34% !important;
-            top: 36%;
-         }
-        .CDTAB{
-            margin-bottom: 0% !important;
-            margin-right: 56% !important;
-         }
-        #example_filter{
-            margin-top: 0% !important;
-            left: 46%;
-         }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: 22% !important;
-            width:  182px !important;
-        }
-        {% comment %} .align-items-end{
-            margin-left: 82px !important;
-        } {% endcomment %}
-         #example_length{
-            margin-bottom: -2% !important;
-         }
-        
-        
-    }
-    @media (min-width: 956px) and (max-width: 976px) {
-        .AB{
-            bottom: 47px !important;
-            margin-right: 37px !important;
-            margin-left: 107px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -29px;
-            left: 14%;
-            margin-left: 107px !important;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -102% !important;
-            top: 80%;
-         }
-        #example_filter{
-            margin-top: 0% !important;
-            left: 1%;
-         }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 180px !important;
-         }
-         .slr{
-            margin-bottom: 60px !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         .fl{
-            margin-top: 8% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-        .jvbut{
-            {% comment %} width:33%; {% endcomment %}
-            top: 108px !important;
-            {% comment %} margin-left: 62% !important; {% endcomment %}
-         }
-    }
-    @media (min-width: 916px) and (max-width: 955px) {
-        .AB{
-            bottom: 47px !important;
-            margin-right: 37px !important;
-            margin-left: 63px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -29px;
-            left: 14%;
-            margin-left: 63px !important;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -102% !important;
-            top: 80%;
-         }
-        #example_filter{
-            margin-top: 0% !important;
-            left: 1%;
-         }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 180px !important;
-         }
-         .slr{
-            margin-bottom: 60px !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         .fl{
-            margin-top: 8% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-        .jvbut{
-            {% comment %} width:33%; {% endcomment %}
-            top: 108px !important;
-            {% comment %} margin-left: 62% !important; {% endcomment %}
-         }
-        
-    }
-    @media (min-width: 893px) and (max-width: 915px) {
-       .AB{
-            bottom: 47px !important;
-            margin-right: 37px !important;
-            margin-left: 63px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -29px;
-            left: 14%;
-            margin-left: 63px !important;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -102% !important;
-            top: 80%;
-         }
-        #example_filter{
-            margin-top: 0% !important;
-            left: 1%;
-         }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 180px !important;
-         }
-         .slr{
-            margin-bottom: 50px !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         .CDTAB{
-            margin-top: 5% !important;
-            right: 15px !important;
-         }
-         .tab{
-            left: 14% !important;
-            margin-left: 49% !important;
-        }
-        .fl{
-            margin-top: 8% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-        .jvbut{
-            {% comment %} width:33%; {% endcomment %}
-            top: 108px !important;
-            {% comment %} margin-left: 62% !important; {% endcomment %}
-         }
-    }
-    @media (min-width: 851px) and (max-width: 892px) {
-        .AB{
-            bottom: 47px !important;
-            margin-right: 37px !important;
-            margin-left: 63px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -29px;
-            left: 14%;
-            margin-left: 63px !important;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: -102% !important;
-            top: 80%;
-         }
-        #example_filter{
-            margin-top: 0% !important;
-            left: 1%;
-         }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 180px !important;
-         }
-         .slr{
-            margin-bottom: 60px !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 3% !important;
-            margin-right: 3% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         
-         .fl{
-            margin-top: 8% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-        .jvbut{
-            {% comment %} width:33%; {% endcomment %}
-            top: 108px !important;
-            {% comment %} margin-left: 62% !important; {% endcomment %}
-         }
-         
-         
-    }
-    @media (min-width: 768px) and (max-width: 850px) {
-        .AB{
-            bottom: 3% !important;
-            {% comment %} margin-right: 37px !important; {% endcomment %}
-        }
-        #navbarNavAltMarkup{
-            font-size: 97% !important;
-        }
-        .fixed-section{
-            {% comment %} margin-top: -72px;
-            left: 14%; {% endcomment %}
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         
-         .fd{
-            margin-top: -2% !important;
-         }
-         .slr{
-            {% comment %} margin-bottom: 2% !important;
-            margin-right: 78% !important; {% endcomment %}
-            margin-left: 5% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         .drop-f{
-            width:100%
-         }
-         .jvbut{
-            {% comment %} width:33%; {% endcomment %}
-            top: 108px !important;
-            {% comment %} margin-left: 62% !important; {% endcomment %}
-         }
-         #example_filter{
-            margin-top: 0% !important;
-            left: 1%;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: -102% !important;
-            top: 80%;
-         }
-         .fl{
-            margin-top: 10% !important;
-            width:  85% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-        {% comment %} .d-grid {
-            display: flex !important;
-            flex-direction: row; /* stack vertically */
-            gap: 10px; /* optional spacing */
-            justify-content: space-between;
-        }
-        .d-grid button {
-            flex: 1;          /* make both grow equally */
-            max-width: 80%;   /* keep them from stretching too much */
-        } {% endcomment %}
-         
-    }   
-    @media (min-width: 699px) and (max-width: 767px) {
-       .AB{
-            bottom: 82px !important;
-            margin-right: 37px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -67px;
-            left: 14%;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 180px !important;
-         }
-         .slr{
-            margin-bottom: 2% !important;
-            margin-right: 78% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         .drop-f{
-            width:100%
-         }
-         .jvbut{
-            width:40%
-            top: 65px !important;
-         }
-         #example_filter{
-            margin-top: -1% !important;
-            left: 46%;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: 0% !important;
-            top: 39%;
-         }
-         .fl{
-            margin-top: 17% !important;
-        }
-        .d-grid {
-            display: flex !important;
-            flex-direction: column; /* stack vertically */
-            gap: 10px; /* optional spacing */
-        }
-
-    }
-    @media (min-width: 660px) and (max-width: 698px) {
-        .AB{
-            bottom: 82px !important;
-            margin-right: 37px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -67px;
-            left: 14%;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 180px !important;
-         }
-         .slr{
-            margin-bottom: 2% !important;
-            margin-right: 78% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         .drop-f{
-            width:100%
-         }
-         .jvbut{
-            width:40%
-            top: 65px !important;
-         }
-         #example_filter{
-            margin-top: -1% !important;
-            left: 46%;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: 0% !important;
-            top: 39%;
-         }
-         .fl{
-            margin-top: 17% !important;
-        }
-    }
-    @media (min-width: 576px) and (max-width: 659px) {
-        .AB{
-            bottom: 82px !important;
-            margin-right: 37px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -67px;
-            left: 14%;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 180px !important;
-         }
-         .slr{
-            margin-bottom: 2% !important;
-            margin-right: 73% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         .drop-f{
-            width:100%
-         }
-         .jvbut{
-            width:40%
-            top: 65px !important;
-         }
-         #example_filter{
-            margin-top: -1% !important;
-            left: 46%;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: 0% !important;
-            top: 39%;
-         }
-         .fl{
-            margin-top: 11% !important;
-        }
-    }
-    @media (min-width: 485px) and (max-width:575px) {
-        .AB{
-            bottom: 82px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -67px;
-            left: 14%;
-        }
-        .tab{
-            float: right !important;
-            margin-right: 71% !important;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 37px !important;
-         }
-         .slr{
-            margin-bottom: 13% !important;
-            margin-right: 65% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 2% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         #example_filter{
-            margin-top: -10% !important;
-            left: 0%;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: 0% !important;
-            top: 39%;
-         }
-         .fl{
-            margin-top: 9% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 440px) and (max-width:484px) {
-        .AB{
-            bottom: 82px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -67px;
-            left: 14%;
-        }
-        .tab{
-            left: 14% !important;
-            margin-left: -64% !important;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 37px !important;
-         }
-         .slr{
-            margin-bottom: 89px !important;
-            margin-left: -14% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-top: -22px !important;
-            margin-right: 3% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         #example_filter{
-            margin-top: -21% !important;
-            left: 21%;
-         }
-         .flex-wrap{
-            right: 55px !important;
-            left: 20%!important;
-            top: 3%;
-         }
-         .fl{
-            margin-top: 12% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 398px) and (max-width: 439px) {
-        .AB{
-            bottom: 82px !important;
-        }
-        .fixed-section{
-            margin-bottom: 49px !important;
-            margin-top: -67px;
-            left: 14%;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 37px !important;
-         }
-         .slr{
-            margin-bottom: 15% !important;
-            margin-right: 65% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 3% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         #example_filter{
-            margin-top: -13% !important;
-            left: 1%;
-         }
-        .tab{
-            left: 14% !important;
-            margin-left: 4% !important;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: 0% !important;
-            top: 39%;
-         }
-         .fl{
-            margin-top: 14% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    }
-    @media (min-width: 365px) and (max-width: 397px) {
-        .AB{
-            bottom: 56% !important;
-            right: 0% !important;  
-        }
-        .fixed-section{
-            margin-bottom: 13% !important;
-            margin-top: -15%;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 37px !important;
-         }
-         .slr{
-            margin-bottom: 15% !important;
-            margin-right: 61% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 2% !important;
-            margin-right: 4% !important;
-         }
-         #example_length{
-            margin-top:1% !important;
-         }
-         .cw{
-            left: -3px !important;
-         }
-         #example_filter{
-            margin-top: -13% !important;
-            left: 1%;
-         }
-        .tab{
-            left: 14% !important;
-            margin-left: -33% !important;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: 0% !important;
-            top: 39%;
-         }
-
-    } 
-    @media (min-width: 335px) and (max-width: 364px) {
-        .AB{
-            bottom: 85px !important;
-            right: 0% !important;  
-        }
-        .fixed-section{
-            margin-bottom: 15% !important;
-            margin-top: -22%;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 37px !important;
-         }
-         .slr{
-            margin-bottom: 114px !important;
-            margin-right: 52% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-top: -22px !important;
-            margin-right: 4% !important;
-         }
-         .tab{
-            left: 14% !important;
-            margin-left: -32% !important;
-        }
-        .flex-wrap{
-            right: 55px !important;
-            left: 1% !important;
-            top: -3%;
-         }
-         #example_filter{
-            margin-top: -32% !important;
-            left: 2%;
-         }
-
-    } 
-    @media (min-width: 280px) and (max-width: 334px) {
-        .AB{
-            bottom: 85px !important;
-            right: -2px !important;  
-        }
-        
-        .flex-wrap{
-            right: 5% !important;
-            left: 2% !important;
-         }
-        .fixed-section{
-            margin-bottom: 85px !important;
-            margin-top: -65px;
-        }
-        {% comment %} .bc{
-            bottom: -85px !important;
-            right: 15px !important;
-        } {% endcomment %}
-         .CD{
-            right: 15px !important;
-            margin-right: 37px !important;
-         }
-         .slr{
-            margin-bottom: 34% !important;
-            margin-right: 54% !important;
-         }
-         .div.dt-buttons{
-            margin-bottom: 60px !important;
-            right: 55px !important;
-         }
-         .CDTAB{
-            margin-bottom: 4% !important;
-            margin-right: 4% !important;
-            margin-top: -14px !important;
-         }
-         #example_filter{
-            margin-top: -30% !important;
-            left: 1%;
-         }
-         .fl{
-            margin-top: 19% !important;
-            width:  100% !important;
-            {% comment %} margin-bottom: -11% !important; {% endcomment %}
-        }
-    } 
-    
 </style>
 {% endblock %}
 
 {% block body %}
-<div class="container-fluid fc">
+{% for message in messages %}
+    <div class="alert {{ message.tags }} alert-dismissible fixed-top" role="alert" style="position:fixed; z-index: 2000;">
+        <button type="button" class="close" data-dismiss="alert" data-bs-dismiss="alert" aria-label="Close">
+            <span aria-hidden="true">&times;</span>
+        </button>
+        {{ message }}
+    </div>
+{% endfor %}
+<div class="container-fluid accounting-page">
+    <h1 class="acc-title">Accounting</h1>
 
     <!-- Filters -->
     {% comment %} <div class="container-fluid mt-4 filters"> {% endcomment %}
 
         {% comment %} <div class="container-fluid"> {% endcomment %}
             <!-- Filter Form -->
-            <div class="row fd">
-                <div class="col-sm-8 float:left;">
+            <div class="acc-toolbar">
+                <div class="acc-filters">
                     <form id="filterForm" method="get" action="">
-                        <div class="row g-3">                        
-                            <div class="row g-3 mb-3 fl ">
+                            <div class="acc-filter-grid">
                                 
                                 <!-- IPO Dropdown (default) -->
-                                <div class="col-md-6 dropdown-set normal-dropdowns d-none drop-f">
+                                <div class="acc-field dropdown-set normal-dropdowns d-none">
                                     <label class="form-label">IPO (Deleted)</label>
-                                    <select name="ipo_name" class="form-select">
+                                    <select name="ipo_name" class="form-select" onchange="this.form.submit()">
                                         <option value="">All IPOs</option>
                                         {% for ipo in ipos %}
                                             <option value="{{ ipo }}" >{{ ipo }}</option>
@@ -1779,9 +406,9 @@
                                 </div>
 
                                 <!-- IPO Dropdown (alternate) -->
-                                <div class="col-md-6 dropdown-set alternate-dropdowns drop-f">
+                                <div class="acc-field dropdown-set alternate-dropdowns">
                                     <label class="form-label">IPO </label>
-                                    <select name="ipo_name" class="form-select">
+                                    <select name="ipo_name" class="form-select" onchange="this.form.submit()">
                                         <option value="">All IPOs</option>
                                         {% for ipo in ipos1 %}
                                             <option value="{{ ipo }}" {% if selected_ipo == ipo.IPOName %}selected{% endif %}>{{ ipo }}</option>
@@ -1791,9 +418,9 @@
                                 </div>
 
                                 <!-- Group Dropdown (default) -->
-                                <div class="col-md-6 dropdown-set normal-dropdowns d-none drop-f" >
+                                <div class="acc-field dropdown-set normal-dropdowns d-none">
                                     <label class="form-label">Group (Deleted)</label>
-                                    <select name="group_name" class="form-select">
+                                    <select name="group_name" class="form-select" onchange="this.form.submit()">
                                         <option value="">All Groups</option>
                                         {% for group in groups %}
                                             <option value="{{ group }}" >{{ group }}</option>
@@ -1802,9 +429,9 @@
                                 </div>
 
                                 <!-- Group Dropdown (alternate) -->
-                                <div class="col-md-6 dropdown-set alternate-dropdowns drop-f ">
+                                <div class="acc-field dropdown-set alternate-dropdowns">
                                     <label class="form-label">Group </label>
-                                    <select name="group_name" class="form-select">
+                                    <select name="group_name" class="form-select" onchange="this.form.submit()">
                                         <option value="">All Groups</option>
                                         {% for group in groups1 %}
                                             <option value="{{ group }}" {% if selected_group == group.GroupName %}selected{% endif %}>{{ group }}</option>
@@ -1812,23 +439,13 @@
                                     </select>
                                 </div>
                                 
-                                <div class="col-sm-6 drop-f">
-                                    <label class="form-label">From Date</label>
-                                    {% comment %} <input type="date" name="date_from" value="{{ date_from|default:'' }}" class="form-control"> {% endcomment %}
-                                    <input type="date" style="width: 100%;" class="form-control width" step="1" name="date_from" id="date_from" value="{{ date_from|default:'' }}" max="{% now 'Y-m-d' %}">
-                                </div>
-                                <div class="col-md-6 drop-f">
-                                    <label class="form-label">To Date</label>
-                                    {% comment %} <input type="date" name="date_to" value="{{ date_to|default:'' }}" class="form-control"> {% endcomment %}
-                                    <input type="date" style="width: 100%;" class="form-control width" step="1" name="date_to" id="date_to" value="{{ date_to|default:'' }}" max="{% if date_from %}{{ date_from }}{% else %}{% now 'Y-m-d' %}{% endif %}">
-                                </div>
+                                {% include 'partials/date_filter_flatpickr.html' with from_id='date_from' from_name='date_from' from_value=date_from to_id='date_to' to_name='date_to' to_value=date_to col_class='acc-field' newest_first=True max_date='today' form_id='filterForm' auto_submit=True include_script=True %}
                                 
-                                <div class="col-md-12 d-flex justify-content-center mt-3">
-                                    <button type="submit" class="btn btn-primary me-2 col-md-4">Apply</button>
-                                    <a href="{% url 'accounting' %}" class="btn btn-secondary col-md-4">Clear</a>
+                                <div class="acc-field acc-field-actions">
+                                    <button type="submit" class="btn btn-primary d-none">Apply</button>
+                                    <a href="{% url 'accounting' %}" class="btn btn-secondary">Clear Filters</a>
                                 </div>
                             </div>
-                        </div>
                     </form>
                 </div>
                 
@@ -1865,43 +482,41 @@
                 </script>
 
                     
-                <div class="col-md-2 jvbut" >
+                <div class="acc-actions">
                     {% comment %} <div class="d-flex align-items-center BC"> {% endcomment %}
-                        <div style="display: flex; flex-direction: column; gap: 2px; white-space: nowrap; margin-bottom: 10px;">
-                            <div class="form-check m-0">
+                        <div class="acc-toggles">
+                            <div class="form-check form-switch m-0">
                                 <input class="form-check-input" type="checkbox" id="toggleDropdowns" >
                                 <label class="form-check-label" for="toggleDropdowns">
                                     Deleted IPOs (History)&nbsp<i class="fas fa-trash"></i>
                                 </label>
                             </div>
-                            <div class="form-check m-0">
+                            <div class="form-check form-switch m-0">
                                 <input class="form-check-input" type="checkbox" name="show_deleted" id="showDeletedCheck" value="1" form="filterForm" onchange="this.form.submit()" {% if show_deleted %}checked{% endif %}>
-                                <label class="form-check-label text-danger fw-bold" for="showDeletedCheck" style="font-size: 0.85em;">
+                                <label class="form-check-label" for="showDeletedCheck">
                                     Show Deleted Entries
                                 </label>
                             </div>
                         </div>
                     {% comment %} </div> {% endcomment %}
-                    <div class="fixed-section" style="margin-top: 5px !important;">
-                        <div class="d-grid gap-2 mt-0 CD">
-                            <button type="button" class="btn btn-sm btn-outline-secondary mb-2" data-toggle="modal" data-target="#transactionModal" data-bs-toggle="modal" data-bs-target="#transactionModal">
+                        <div class="acc-buttons">
+                            <button type="button" class="btn btn-sm btn-outline-primary" data-toggle="modal" data-target="#transactionModal" data-bs-toggle="modal" data-bs-target="#transactionModal">
                                 Payment
                             </button>
                         
-                            <button type="button" class="btn btn-sm btn-outline-primary mb-2" data-toggle="modal" data-target="#combinedTransferModal" data-bs-toggle="modal" data-bs-target="#combinedTransferModal">
+                            <button type="button" class="btn btn-sm btn-outline-primary" data-toggle="modal" data-target="#combinedTransferModal" data-bs-toggle="modal" data-bs-target="#combinedTransferModal">
                                 JV Payment
                             </button>
-                            <a href="{% url 'accounting_logs' %}" class="btn btn-sm btn-outline-info mb-2" title="View Activity Logs">
+                            <a href="{% url 'accounting_logs' %}" class="btn btn-sm btn-outline-secondary" title="View Activity Logs">
                                 <i class="fas fa-history"></i> Activity Logs
                             </a>
 
                             {% if not show_deleted %}
-                            <button type="button" id="deleteSelectedAccounting" class="btn btn-sm btn-outline-danger mb-2" disabled>
+                            <button type="button" id="deleteSelectedAccounting" class="btn btn-sm btn-outline-danger" disabled>
                                 <i class="fas fa-trash"></i> Delete selected (<span id="selectedAccountingCount">0</span>)
                             </button>
                             {% endif %}
                         </div>
-                    </div>
                 </div>
                 {% comment %} <div class="col-md-4" style="float: left;left: 68%;margin-top: -57px;">
                     <table class="table table-hover table-bordered table-striped">
@@ -1951,7 +566,7 @@
                                             
 
                                             <label>Amount</label>
-                                            <input type="number" name="amount" id="amount" step="0.01" class="form-control" oninput="this.value = this.value.replace(/[^0-9.]/g,'';if ((this.value.match(/\./g) || []).length > 1) {this.value = this.value.slice(0, -1);});" required>
+                                            <input type="number" name="amount" id="amount" min="0.01" step="0.01" class="form-control" oninput="this.value = this.value.replace(/[^0-9.]/g,'');if ((this.value.match(/\./g) || []).length > 1) {this.value = this.value.slice(0, -1);}" onkeydown="if (event.key === '-' || event.key === 'e' || event.key === 'E' || event.key === '+') event.preventDefault();" required>
                                             {% comment %} <input type="text" name="amount" id="amount" step="0.01" class="form-control" oninput="this.value=this.value.replace(/[^0-9.]/g,'');if((this.value.match(/\./g)||[]).length>1)this.value=this.value.slice(0,-1);if(this.value.includes('.')){let p=this.value.split('.');if(p[1].length>2)this.value=p[0]+'.'+p[1].slice(0,2);}" required> {% endcomment %}
 
                                             <label>Amount Type</label>
@@ -2127,6 +742,7 @@
                         <form method="post" action="{% url 'update_accounting' %}">
                             {% csrf_token %}
                             <input type="hidden" id="edit_entry_id" name="entry_id">
+                            <input type="hidden" id="edit_return_url" name="return_url" value="">
                             <div class="modal-header">
                                 <h5 class="modal-title">Edit Accounting Entry</h5>
                                 <button type="button" class="btn-close" data-dismiss="modal" data-bs-dismiss="modal" aria-label="Close"></button>
@@ -2237,10 +853,7 @@
                             </script>
 
                         </div>
-                    </div>
-                </div>
 
-            </div>
         {% comment %} </div> {% endcomment %}
         <script>
             document.addEventListener("DOMContentLoaded", function() {
@@ -2299,7 +912,20 @@
 
         <!-- Non-JV Transaction Modal -->
         
-        <hr>
+        <div class="acc-summary">
+            <div class="acc-summary-item">
+                <span class="acc-summary-label">Total Credit</span>
+                <span class="acc-summary-value is-positive">{{ credit_amount|floatformat:"0" }}</span>
+            </div>
+            <div class="acc-summary-item">
+                <span class="acc-summary-label">Total Debit</span>
+                <span class="acc-summary-value is-negative">{{ debit_amount|floatformat:"0" }}</span>
+            </div>
+            <div class="acc-summary-item">
+                <span class="acc-summary-label">Total Amount</span>
+                <span class="acc-summary-value {% if Net_amount < 0 %}is-negative{% else %}is-positive{% endif %}">{{ Net_amount|floatformat:"0" }}</span>
+            </div>
+        </div>
         {% if filtered_entry_id or filtered_batch_id %}
         <div class="alert alert-info d-flex justify-content-between align-items-center py-2 px-3 my-2" role="alert">
             <div>
@@ -2314,13 +940,9 @@
         </div>
         {% endif %}
             <!-- Render Table -->
-        <div class="px-3">
-        <div class="table-responsive text-nowrap table-wrapper-scroll-x my-custom-scrollbar" >
-            <table id="example" class="table table-bordered table-hover table-striped" style='width:100%'>
-                {{ html_table|safe }}
-            </table> 
-        </div>
-        </div>
+        <table id="example" class="table table-bordered table-hover table-striped" style='width:100%'>
+            {{ html_table|safe }}
+        </table>
 
         {% comment %} Audit logs moved to separate page {% endcomment %}
             
@@ -2328,20 +950,6 @@
 </div>
 <script>
     document.addEventListener("DOMContentLoaded", function() {
-        const fromDate = document.getElementById('date_from');
-        const toDate = document.getElementById('date_to');
-        function updateDateLimits() {
-            const now = new Date();
-            const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-            fromDate.max = today;
-            if (fromDate.value > today) fromDate.value = today;
-            toDate.max = fromDate.value || today;
-            if (toDate.value > toDate.max) toDate.value = toDate.max;
-        }
-        fromDate.addEventListener('input', updateDateLimits);
-        toDate.addEventListener('input', updateDateLimits);
-        updateDateLimits();
-
         // Double-click IPO
         document.querySelectorAll(".filter-ipo").forEach(function(cell) {
             cell.addEventListener("dblclick", function() {
@@ -2362,12 +970,6 @@
             });
         });
 
-        // Add SweetAlert2 if not present
-        if (typeof Swal === 'undefined') {
-            var script = document.createElement('script');
-            script.src = "https://cdn.jsdelivr.net/npm/sweetalert2@11";
-            document.head.appendChild(script);
-        }
 
         // Delete Button handler
         document.querySelectorAll(".delete-btn").forEach(function(btn) {
@@ -2396,7 +998,9 @@
                             method: 'POST',
                             headers: {
                                 'X-Requested-With': 'XMLHttpRequest',
-                                'Content-Type': 'application/json'
+                                'Content-Type': 'application/json',
+                                // soft_delete_accounting is no longer @csrf_exempt, so the token must be sent.
+                                'X-CSRFToken': '{{ csrf_token }}'
                             },
                             body: JSON.stringify({ reason: result.value.trim() })
                         }).then(res => res.json()).then(data => {
@@ -2408,35 +1012,6 @@
             });
         });
 
-        // Restore Button handler
-        document.querySelectorAll(".restore-btn").forEach(function(btn) {
-            btn.addEventListener("click", function(e) {
-                e.preventDefault();
-                const id = this.getAttribute("data-id");
-                const isBulkTransfer = !!this.closest('.bulk-transfer-row');
-                Swal.fire({
-                    title: 'Are you sure?',
-                    text: isBulkTransfer ? "Do you really want to restore this complete bulk transfer?" : "Do you really want to restore this entry?",
-                    icon: 'info',
-                    showCancelButton: true,
-                    confirmButtonColor: '#28a745',
-                    cancelButtonColor: '#6c757d',
-                    confirmButtonText: 'Yes, restore it!'
-                }).then((result) => {
-                    if (result.isConfirmed) {
-                        fetch(`/restore-accounting/${id}/`, {
-                            method: 'POST',
-                            headers: {
-                                'X-Requested-With': 'XMLHttpRequest'
-                            }
-                        }).then(res => res.json()).then(data => {
-                            if(data.success) location.reload();
-                            else Swal.fire('Error', 'Failed to restore.', 'error');
-                        });
-                    }
-                });
-            });
-        });
     });
 </script>
 
@@ -2639,80 +1214,6 @@
         jvCheckbox.addEventListener("change", toggleIPOField);
     });
 </script> {% endcomment %}
-<style>
-    #example .bulk-transfer-label {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-    }
-    #example .accounting-selection {
-        position: relative;
-        box-sizing: border-box;
-        width: 44px !important;
-        min-width: 44px !important;
-        max-width: 44px !important;
-        padding-left: 8px !important;
-        padding-right: 8px !important;
-        text-align: center;
-        vertical-align: middle;
-        cursor: pointer;
-    }
-    #example .accounting-selection .form-check-input {
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        float: none;
-        margin: 0;
-        cursor: pointer;
-        background-color: #eef1f4;
-        border: 1.5px solid #6c757d;
-        opacity: 1;
-    }
-    #example .accounting-selection .form-check-input:checked {
-        background-color: #0d6efd;
-        border-color: #0d6efd;
-    }
-    #example .bulk-transfer-toggle {
-        display: inline-flex;
-        width: 24px;
-        height: 24px;
-        align-items: center;
-        justify-content: center;
-        padding: 0;
-        border: 1px solid #6c757d;
-        border-radius: 3px;
-        color: #343a40;
-        background: #fff;
-        cursor: pointer;
-    }
-    #example .bulk-transfer-toggle:hover {
-        color: #fff;
-        background: #6c757d;
-    }
-    #example .bulk-transfer-toggle i {
-        font-size: 0.7rem;
-        transition: transform 0.15s ease;
-    }
-    #example .bulk-transfer-toggle[aria-expanded="true"] i {
-        transform: rotate(90deg);
-    }
-    #example tr.bulk-transfer-group-open > td:first-child,
-    #example tr.bulk-transfer-detail-open > td:first-child {
-        border-left: 3px solid #343a40 !important;
-    }
-    #example tr.bulk-transfer-group-open > td:last-child,
-    #example tr.bulk-transfer-detail-open > td:last-child {
-        border-right: 3px solid #343a40 !important;
-    }
-    #example tr.bulk-transfer-group-open > td {
-        border-top: 3px solid #343a40 !important;
-    }
-    #example tr.bulk-transfer-detail-last > td {
-        border-bottom: 3px solid #343a40 !important;
-    }
-</style>
 <script>
     const bulkTransferDetailRows = new Map();
 
@@ -2789,6 +1290,10 @@
         });
 
         var table = $('#example').DataTable({
+            dom: "<'acc-dt-top'<'acc-dt-controls'lB><'acc-dt-summary'>f>" +
+                 "<'acc-dt-scroll'tr>" +
+                 "<'acc-dt-bottom'ip>",
+            autoWidth: false,
             orderCellsTop: true,
             fixedHeader: true,
             {% comment %} lengthMenu: [50, 100, 150, 200,-1], {% endcomment %}
@@ -2824,10 +1329,8 @@
             {   
                 extend: 'collection',
                 text: 'Download',
-                buttons:[
+                buttons: getUniversalExportButtons(
                     {
-                        extend: 'excel',
-                        text: 'Excel',
                         footer: true,
                         exportOptions: {
                             columns: ':visible:not(.no-export)'
@@ -2868,8 +1371,6 @@
                         }
                     },
                     {
-                        extend: 'pdf',
-                        text: 'PDF',
                         footer: true,
                         exportOptions: {
                             columns: ':visible:not(.no-export)',
@@ -2880,41 +1381,19 @@
                         },
                         customize: function(doc) {
                             doc.styles.tableHeader = {
-                                fillColor: 'grey',
-                                color: 'whitesmoke',
-                                bold: true,
-                                alignment: 'center',
+                                fillColor: 'grey', color: 'whitesmoke', bold: true, alignment: 'center',
                             };
-                            doc.styles.tableBodyEven = {
-                                alignment: 'center',
-                                fillColor: 'bisque',
-                            };
-                            doc.styles.tableBodyOdd = {
-                                alignment: 'center',
-                                fillColor: 'bisque',
-                            };
-                            doc.styles.tableFooter = {
-                                fillColor: 'grey',
-                                color: 'whitesmoke',
-                                bold: true,
-                                alignment: 'center',
-                            };
+                            doc.styles.tableBodyEven = { alignment: 'center', fillColor: 'bisque' };
+                            doc.styles.tableBodyOdd = { alignment: 'center', fillColor: 'bisque' };
+                            doc.styles.tableFooter = { fillColor: 'grey', color: 'whitesmoke', bold: true, alignment: 'center' };
                             
                             doc.pageSize = 'A4'; 
 
                             doc.content[1].layout = {
-                                hLineWidth: function(i, node) {
-                                    return 1; 
-                                },
-                                vLineWidth: function(i, node) {
-                                    return 1; 
-                                },
-                                hLineColor: function(i, node) {
-                                    return 'black'; 
-                                },
-                                vLineColor: function(i, node) {
-                                    return 'black'; 
-                                },
+                                hLineWidth: function(i, node) { return 1; },
+                                vLineWidth: function(i, node) { return 1; },
+                                hLineColor: function(i, node) { return 'black'; },
+                                vLineColor: function(i, node) { return 'black'; },
                             };
                             // 🔹 Add a blank row + totals row
                             var totalCredit = "Total CREDIT: {{ credit_amount|floatformat:"0" }}";
@@ -2937,7 +1416,7 @@
                             ]);
                         }
                     }
-                ]
+                )
             },                
                 
             ],
@@ -2981,11 +1460,12 @@
                             })
                             .on('keyup', function (e) {
                                 e.stopPropagation();
+                                var cursorPosition = this.selectionStart, selectionEnd = this.selectionEnd;   // keep the caret / selection as it was
     
                                 $(this).trigger('change');
                                 $(this)
                                     .focus()[0]
-                                    .setSelectionRange(cursorPosition, cursorPosition);
+                                    .setSelectionRange(cursorPosition, selectionEnd);
                             });
                     });
                     /*var lastCell = $('.filters th').eq(
@@ -2994,6 +1474,8 @@
                     $(lastCell).html('');*/
             },
             language: {
+                search: '',
+                searchPlaceholder: 'Search...',
                 info: 'Showing _START_ to _END_ of _TOTAL_ Rows',
                 infoFiltered: '(filtered from _MAX_ total Rows)',
                 emptyTable: "No data available",
@@ -3004,7 +1486,6 @@
                             '<option value="200">200</option>' +
                             '<option value="-1">All</option>' +
                             '</select> Rows',
-                search: 'Search:',
                 paginate: {
                     first: 'First',
                     last: 'Last',
@@ -3047,13 +1528,6 @@
             deleteSelected.disabled = deleting || selectedIds.size === 0;
         }
         if (deleteSelected) {
-            $('#example').on('click', '.accounting-selection', function (event) {
-                if (event.target.matches('.accounting-select, #selectAllAccounting')) return;
-                const checkbox = this.querySelector('.accounting-select, #selectAllAccounting');
-                if (!checkbox || checkbox.disabled) return;
-                checkbox.checked = !checkbox.checked;
-                checkbox.dispatchEvent(new Event('change', { bubbles: true }));
-            });
             $('#example').on('change', '.accounting-select', function () {
                 const id = Number(this.value);
                 if (this.checked) selectedIds.add(id);
@@ -3102,23 +1576,24 @@
             });
         }
 
-        table.buttons().container()
-            .appendTo( '#example_wrapper .col-md-6:eq(-1)' );
-        $('#example_wrapper .col-md-6:eq(-1)').append(`
-            <div class="CDTAB table-responsive">
-                <table class="table table-hover table-bordered table-striped">
-                    <tr>
-                        <td>Total Credit</td>
-                        <td>{{ credit_amount|floatformat:"0" }}</td>
-                        <td class="2tr">Total Debit</td>
-                        <td>{{ debit_amount|floatformat:"0" }}</td>
-                        <td>Total Amount</td>
-                        <td>{{ Net_amount|floatformat:"0" }}</td>
-                    </tr>
-                </table>
-            </div>
-        `);
-        
+        $('.acc-dt-summary').append($('.acc-summary'));
+
+        // The menu is fixed and its height changes with the width: keep the page and the sticky header below it.
+        const navbar = document.querySelector('nav.fixed-top');
+        const page = document.querySelector('.accounting-page');
+        const scrollBox = document.querySelector('.acc-dt-scroll');
+        function updateLayout() {
+            page.style.setProperty('--acc-nav-height', navbar.offsetHeight + 'px');
+            table.fixedHeader.headerOffset(navbar.offsetHeight);
+            // A stuck header can't follow a table that scrolls sideways.
+            const tableFits = scrollBox.scrollWidth <= scrollBox.clientWidth;
+            if (tableFits) table.fixedHeader.enable();
+            else table.fixedHeader.disable();
+        }
+        const layoutObserver = new ResizeObserver(updateLayout);
+        layoutObserver.observe(navbar);
+        layoutObserver.observe(scrollBox);
+        updateLayout();
 
         var dataTableLengthDiv = document.getElementById('example_length');
 
@@ -3291,10 +1766,6 @@
 
 <script>
     $(document).ready(function() {
-        $(".col-sm-12.col-md-12:first ").addClass("custom-width");
-        $(".col-sm-6.col-md-6 ").addClass("cw");
-        $(".dataTables_filter").addClass("ff");
-        $(".dt-row").addClass("table-responsive");
         if ($("#example_wrapper").length) {
             if ($("#example_wrapper").is(":visible")) {
                 
@@ -3320,6 +1791,7 @@
 
         // Handle edit transaction button click
         $(document).on('click', '.edit-btn', function() {
+            $('#edit_return_url').val(window.location.pathname + window.location.search);
             $('#edit_entry_id').val($(this).data('id'));
             $('#edit_group').val($(this).data('group-id'));
             
@@ -3372,4 +1844,6 @@
 <script src="{% static 'DataTables/js/buttons.colVis.min.js' %}"></script>
 <script src="{% static 'DataTables/js/pdfmake.min.js' %}"></script>
 <script src="{% static 'DataTables/js/vfs_fonts.js' %}"></script>
+<!-- Flatpickr JS -->
+<script src="{% static 'flatpickr/flatpickr.min.js' %}"></script>
 {% endblock %}

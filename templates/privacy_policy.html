@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="index, follow">
+    <meta name="description" content="Privacy Policy and data deletion instructions for IPO Utility, including its use of the Meta WhatsApp Cloud API.">
+    <title>Privacy Policy - IPO Utility</title>
+    <link rel="canonical" href="https://ipoutility.in/privacy-policy/">
+    <style>
+        :root {
+            --grey: #686868;
+            --grey-dark: #4f4f4f;
+            --orange: #f0a500;
+            --cream: #fff4e3;
+            --cream-strong: #ffddaf;
+            --border: #dee2e6;
+            --muted: #6c757d;
+            --text: #212529;
+            --body-text: #495057;
+            --link: #b56a00;
+        }
+
+        * { box-sizing: border-box; }
+
+        html { scroll-behavior: smooth; }
+
+        body {
+            margin: 0;
+            background: #f8f9fa;
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            line-height: 1.6;
+        }
+
+        .topbar {
+            background: var(--grey);
+            color: #fff;
+            padding: 0.4rem 1rem;
+        }
+
+        .topbar-inner {
+            max-width: 1000px;
+            margin: 0 auto;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 1rem;
+            flex-wrap: wrap;
+        }
+
+        .topbar a { color: #fff; text-decoration: none; }
+        .brand { font-size: 1.05rem; font-weight: 600; }
+        .topbar-links a { margin-left: 1rem; font-size: 0.95rem; }
+        .topbar-links a:first-child { margin-left: 0; }
+
+        .page {
+            max-width: 1000px;
+            margin: 0 auto;
+            padding: 2rem 1rem 3rem;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 1.5rem;
+        }
+
+        .header h1 {
+            font-size: 2rem;
+            font-weight: 600;
+            margin: 0 0 0.5rem;
+        }
+
+        .meta {
+            color: var(--muted);
+            font-size: 0.95rem;
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 0.4rem 1.5rem;
+        }
+
+        .card {
+            background: #fff;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 2rem;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+        }
+
+        .toc {
+            background: #f1f3f5;
+            border-radius: 4px;
+            padding: 1rem 1.25rem;
+            margin-bottom: 1.5rem;
+        }
+
+        .toc strong { display: block; margin-bottom: 0.4rem; color: var(--grey-dark); }
+        .toc ol { margin: 0; padding-left: 1.4rem; columns: 2; column-gap: 2rem; }
+        .toc li { margin-bottom: 0.2rem; font-size: 0.93rem; }
+
+        h2 {
+            font-size: 1.3rem;
+            font-weight: 600;
+            color: var(--grey-dark);
+            margin: 2rem 0 0.8rem;
+            padding-bottom: 0.4rem;
+            border-bottom: 1px solid #eee;
+            scroll-margin-top: 1rem;
+        }
+
+        h3 {
+            font-size: 1.05rem;
+            font-weight: 600;
+            color: #333;
+            margin: 1.2rem 0 0.4rem;
+        }
+
+        p, ul, ol { color: var(--body-text); font-size: 0.96rem; margin: 0 0 1rem; }
+        ul, ol { padding-left: 1.5rem; }
+        li { margin-bottom: 0.4rem; }
+        a { color: var(--link); }
+        code { background: #f1f3f5; padding: 0.05rem 0.3rem; border-radius: 3px; font-size: 0.88em; }
+
+        .box {
+            padding: 1rem 1.25rem;
+            border-radius: 4px;
+            margin: 1.2rem 0;
+        }
+
+        .box p:last-child, .box ul:last-child { margin-bottom: 0; }
+        .box-orange { background: var(--cream); border-left: 4px solid var(--orange); }
+        .box-grey { background: #f1f3f5; border-left: 4px solid var(--grey); }
+
+        .table-wrap { overflow-x: auto; margin: 1rem 0 1.2rem; }
+
+        table { width: 100%; border-collapse: collapse; font-size: 0.92rem; min-width: 560px; }
+        th, td { padding: 0.65rem 0.85rem; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+        th { background: #f1f3f5; color: var(--grey-dark); font-weight: 600; }
+        td { color: var(--body-text); }
+
+        .contact {
+            background: #f8f9fa;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 1rem 1.25rem;
+        }
+
+        .contact p { margin-bottom: 0.3rem; }
+
+        .footer {
+            text-align: center;
+            color: var(--muted);
+            font-size: 0.88rem;
+            margin-top: 2rem;
+        }
+
+        @media (max-width: 600px) {
+            .header h1 { font-size: 1.6rem; }
+            .card { padding: 1.25rem; }
+            .toc ol { columns: 1; }
+        }
+    </style>
+</head>
+<body>
+<header class="topbar">
+    <div class="topbar-inner">
+        <a class="brand" href="/">IPO Utility</a>
+        <nav class="topbar-links">
+            <a href="/login">Login</a>
+        </nav>
+    </div>
+</header>
+
+<main class="page">
+    <div class="header">
+        <h1>Privacy Policy</h1>
+        <div class="meta">
+            <!-- <span><strong>Effective date:</strong> 12 November 2026</span> -->
+            <span><strong>Last updated:</strong> 12 November 2026</span>
+            <span><strong>Website:</strong> <a href="https://ipoutility.in">https://ipoutility.in</a></span>
+        </div>
+    </div>
+
+    <div class="card">
+        <nav class="toc" aria-label="Contents">
+            <strong>Contents</strong>
+            <ol>
+                <li><a href="#who-we-are">Who we are</a></li>
+                <li><a href="#what-the-app-does">What the application does</a></li>
+                <li><a href="#data-we-collect">Data we collect and process</a></li>
+                <li><a href="#how-we-use-data">How we use your data</a></li>
+                <li><a href="#meta-data">Use of Meta and WhatsApp data</a></li>
+                <li><a href="#sharing">Third-party sharing</a></li>
+                <li><a href="#security">Data security</a></li>
+                <li><a href="#retention">Data retention</a></li>
+                <li><a href="#data-deletion">Opt-out, access, correction and data deletion</a></li>
+                <li><a href="#cookies">Cookies</a></li>
+                <li><a href="#children">Children's privacy</a></li>
+                <li><a href="#changes">Changes to this policy</a></li>
+                <li><a href="#contact">Contact us</a></li>
+            </ol>
+        </nav>
+
+        <h2 id="who-we-are">1. Who we are</h2>
+        <p>
+            <strong>IPO Utility</strong> ("IPO Utility", "we", "our" or "us") is an IPO order management and client
+            communication platform available at <a href="https://ipoutility.in">https://ipoutility.in</a>.
+            It is used by stockbrokers and financial intermediaries in India ("brokers") to manage IPO orders for
+            their registered clients, and by those clients to receive order updates.
+        </p>
+        <p>
+            IPO Utility is operated from <strong>Gandhinagar, Gujarat, India.</strong>
+        </p>
+        <p>
+            This Privacy Policy explains what personal information we collect, why we collect it, how we use, share,
+            protect and retain it, and how you can opt out, or ask us to access, correct or delete your data. It also
+            explains how we use data received through the <strong>Meta WhatsApp Cloud API</strong>
+            (<code>whatsapp_business_messaging</code>) and the basic Meta login profile (<code>public_profile</code>).
+        </p>
+
+        <h2 id="what-the-app-does">2. What the application does</h2>
+        <p>IPO Utility uses the Meta WhatsApp Cloud API only for the following purposes:</p>
+        <ol>
+            <li>
+                <strong>Transactional order notifications.</strong> Sending pre-approved WhatsApp template messages to
+                registered clients to confirm BUY / SELL IPO orders, and sending secure links where a client can fill
+                in missing order details.
+            </li>
+            <li>
+                <strong>On-demand order status reports.</strong> When a client asks for it (for example, by tapping
+                "View Your Orders"), generating an IPO order status summary as an image or PDF and sending it back to
+                that client on WhatsApp.
+            </li>
+            <li>
+                <strong>Two-way customer support inbox.</strong> Receiving incoming WhatsApp messages, button replies
+                and media attachments (images, documents and audio) through webhooks, marking messages as read, and
+                letting authorized staff reply within Meta's 24-hour customer service window.
+            </li>
+            <li>
+                <strong>Interactive WhatsApp Flows.</strong> Letting registered clients submit IPO order details
+                through encrypted WhatsApp Flows.
+            </li>
+        </ol>
+        <p>
+            We use the Meta <code>public_profile</code> permission only to identify a user who signs in with Meta
+            (name and Meta user ID). We do not request access to friends lists, posts, photos or any other Meta data.
+        </p>
+
+        <h2 id="data-we-collect">3. Data we collect and process</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 24%;">Category</th>
+                        <th style="width: 44%;">Data</th>
+                        <th style="width: 32%;">Source</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><strong>Account and profile information</strong></td>
+                        <td>Username, contact email address, mobile number, password (stored only as a secure hash),
+                            two-factor authentication settings, and Meta <code>public_profile</code> details (name and
+                            Meta user ID) when Meta login is used.</td>
+                        <td>Provided by the broker or user when the account is created, or by Meta at sign-in.</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Client and order data</strong></td>
+                        <td>Client / Group name, mobile number, email address, PAN, demat (DP ID / Client ID) and
+                            application numbers, IPO order quantities, rates, allotment results, billing and
+                            accounting entries, and remarks.</td>
+                        <td>Entered or uploaded by the broker, or submitted by the client through a secure form link
+                            or WhatsApp Flow.</td>
+                    </tr>
+                    <tr>
+                        <td><strong>WhatsApp messaging data</strong></td>
+                        <td>Phone number, WhatsApp profile display name, message content, button replies, message
+                            IDs (<code>wamid</code>), timestamps and delivery / read status.</td>
+                        <td>Received from the Meta WhatsApp Cloud API when messages are sent or received.</td>
+                    </tr>
+                    <tr>
+                        <td><strong>WhatsApp media</strong></td>
+                        <td>Images, PDFs, documents and audio sent to us by clients, and the order status images or
+                            PDFs we generate. Received media is cached securely on our server.</td>
+                        <td>Received through WhatsApp webhooks, or generated by IPO Utility.</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Technical data</strong></td>
+                        <td>Session cookies, IP address, browser type and server logs.</td>
+                        <td>Collected automatically when the website is used.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <p>We do not collect payment card details, bank login credentials or demat account passwords.</p>
+
+        <h2 id="how-we-use-data">4. How we use your data</h2>
+        <ul>
+            <li>To create and secure user accounts and let brokers manage their clients' IPO orders.</li>
+            <li>To send order confirmations, missing-detail links and order status reports that relate to the
+                client's own orders.</li>
+            <li>To check IPO allotment status with the registrar of the IPO, and to prepare billing and accounting
+                records for the broker.</li>
+            <li>To answer customer support messages.</li>
+            <li>To keep the service secure, prevent misuse and meet legal obligations.</li>
+        </ul>
+
+        <h2 id="meta-data">5. Use of Meta and WhatsApp data</h2>
+        <div class="box box-orange">
+            <p>
+                Data received through the Meta WhatsApp Cloud API or Meta login is used <strong>only</strong> to deliver
+                the IPO notifications and order status updates a client has requested or is expecting, and to provide
+                customer support. In particular:
+            </p>
+            <ul>
+                <li>We <strong>never sell, rent, trade or license</strong> Meta or WhatsApp data to anyone.</li>
+                <li>We <strong>never use</strong> it for third-party advertising, ad targeting, remarketing or
+                    marketing unrelated to the client's IPO orders.</li>
+                <li>We do not use it to build profiles of users, and we do not share it with data brokers.</li>
+                <li>We process it in line with the
+                    <a href="https://developers.facebook.com/terms/" rel="noopener">Meta Platform Terms</a> and the
+                    <a href="https://business.whatsapp.com/policy" rel="noopener">WhatsApp Business Messaging Policy</a>.</li>
+            </ul>
+        </div>
+
+        <h2 id="sharing">6. Third-party sharing</h2>
+        <p>We share personal data only in the following cases:</p>
+        <ul>
+            <li>
+                <strong>Meta Platforms (WhatsApp Cloud API):</strong> recipient phone numbers, message content and
+                media are sent to Meta strictly to deliver WhatsApp messages and media, and to receive replies and
+                delivery receipts.
+            </li>
+            <li>
+                <strong>IPO registrars:</strong> when a broker checks allotment, the PAN, application number or DP ID /
+                Client ID being checked is sent to the IPO's registrar (directly or through our allotment checking
+                service) only to look up the allotment result.
+            </li>
+            <li>
+                <strong>Messaging services chosen by the broker:</strong> if a broker connects their own Telegram
+                account to IPO Utility, messages the broker chooses to send are delivered through Telegram.
+            </li>
+            <li>
+                <strong>Hosting providers:</strong> our servers and databases are hosted by infrastructure providers
+                that store the data on our behalf and may not use it for their own purposes.
+            </li>
+            <li>
+                <strong>Legal requirements:</strong> when disclosure is required by applicable Indian law, a court
+                order or a lawful request from a government authority.
+            </li>
+        </ul>
+        <p>Your broker can see the data of their own clients. Brokers cannot see each other's data.</p>
+
+        <h2 id="security">7. Data security</h2>
+        <ul>
+            <li>All traffic between your browser, our servers and the Meta WhatsApp Cloud API is encrypted with
+                HTTPS / TLS.</li>
+            <li>Access to the application is limited to authenticated users, with role-based permissions and optional
+                two-factor authentication.</li>
+            <li>Access to servers and databases is restricted to authorized personnel.</li>
+            <li>Passwords are stored only as secure hashes.</li>
+        </ul>
+        <p>No method of storage or transmission is completely secure, but we work to protect your data and will act
+            promptly if we become aware of a breach.</p>
+
+        <h2 id="retention">8. Data retention</h2>
+        <p>
+            We keep personal data only as long as it is needed for order records, customer support and legal or
+            regulatory compliance. WhatsApp messages and cached media are kept only as long as needed to provide
+            support. When data is no longer needed, or when a valid deletion request is completed, we delete it or
+            make it anonymous, unless the law requires us to keep it.
+        </p>
+
+        <h2 id="data-deletion">9. Opt-out, access, correction and data deletion</h2>
+
+        <h3 id="opt-out">Opt out of WhatsApp messages</h3>
+        <p>You can stop receiving WhatsApp updates from IPO Utility at any time:</p>
+        <ul>
+            <li>Reply <strong>STOP</strong> to any WhatsApp message you receive from us, or</li>
+            <!-- <li>Email <a href="mailto:devamtsanghvi@gmail.com">devamtsanghvi@gmail.com</a> with your registered mobile
+                number and ask to be opted out, or
+            </li> -->
+            <li>Ask your broker to stop WhatsApp updates for you.</li>
+        </ul>
+        <p>Once you opt out, we will not send you further WhatsApp messages unless you contact us again.</p>
+
+        <h3>Access, correct or delete your data</h3>
+        <p>
+            You can ask for a copy of your personal data, ask us to correct it, or ask us to permanently delete your
+            personal data and WhatsApp conversation data, including your phone number, WhatsApp profile name, messages
+            and media.
+        </p>
+        <ol>
+            <!-- <li>Email <a href="mailto:devamtsanghvi@gmail.com">devamtsanghvi@gmail.com</a> with the subject
+                <strong>"IPO Utility - Data Request"</strong>.</li> -->
+            <li>Include your <strong>registered mobile number</strong> (with country code, for example
+                <code>+91 XXXXX XXXXX</code>) and your <strong>Client / Group name</strong>.</li>
+            <li>Say whether you want access, correction or deletion.</li>
+        </ol>
+        <p>
+            If you signed in with Meta, you can also remove IPO Utility from your Facebook settings under
+            <strong>Settings &amp; privacy &gt; Settings &gt; Apps and websites</strong>, and then email us to delete
+            the data we hold.
+        </p>
+
+        <div class="box box-grey">
+            <p>
+                <strong>Timeline:</strong> we may ask you to confirm your identity first. We will complete your
+                request within <strong>7 to 15 business days</strong> and confirm by email when it is done. Records that
+                the law requires us to keep (for example, order and billing records) are kept only for the required
+                period and are not used for any other purpose.
+            </p>
+        </div>
+
+        <h2 id="cookies">10. Cookies</h2>
+        <p>
+            We use only the cookies needed to run the website: a session cookie that keeps you signed in and a
+            security (CSRF) cookie that protects forms. We do not use advertising or third-party tracking cookies.
+        </p>
+
+        <h2 id="children">11. Children's privacy</h2>
+        <p>
+            IPO Utility is meant for adults who invest in IPOs and for the brokers who serve them. It is not directed at
+            children under 18, and we do not knowingly collect their data. If you think we hold a child's data, contact
+            us and we will delete it.
+        </p>
+
+        <h2 id="changes">12. Changes to this policy</h2>
+        <p>
+            We may update this Privacy Policy from time to time. The "Last updated" date at the top shows when it last
+            changed. Important changes will be announced on this page before they take effect.
+        </p>
+
+        <h2 id="contact">13. Contact us</h2>
+        <p>For privacy questions, requests or complaints, contact us:</p>
+        <div class="contact">
+            <p><strong>IPO Utility</strong>, operated from Gandhinagar, Gujarat, India</p>
+            <p><strong>Email:</strong> <a href="mailto:devamtsanghvi@gmail.com">devamtsanghvi@gmail.com</a></p>
+            <p><strong>Website:</strong> <a href="https://ipoutility.in">https://ipoutility.in</a></p>
+        </div>
+    </div>
+
+    <footer class="footer">
+        &copy; 2026 IPO Utility &middot; <a href="/privacy-policy/">Privacy Policy</a>
+    </footer>
+</main>
+</body>
+</html>

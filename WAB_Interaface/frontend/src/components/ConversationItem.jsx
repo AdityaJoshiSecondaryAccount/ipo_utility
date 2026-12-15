@@ -37,7 +37,14 @@ export const ConversationItem = ({ conversation }) => {
       
       <div className="conv-details">
         <div className="conv-top">
-          <span className="conv-name">{contact.name || `+${contact.phone_number}`}</span>
+          <span className="conv-name" title={contact.name || `+${contact.phone_number}`}>
+            {contact.name || `+${contact.phone_number}`}
+            {contact.wa_profile_name && contact.wa_profile_name !== contact.name && (
+              <span style={{ fontSize: '11px', fontWeight: 'normal', color: 'var(--text-secondary, #8696a0)', marginLeft: '6px' }}>
+                ~{contact.wa_profile_name}
+              </span>
+            )}
+          </span>
           <span className="conv-time">{formatConversationTime(last_message_time)}</span>
         </div>
         

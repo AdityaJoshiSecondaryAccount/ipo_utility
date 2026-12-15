@@ -1,23 +1,30 @@
 from django.db import models
+from django.conf import settings
 from home.models import GroupDetail
 
 
 class Contact(models.Model):
-    phone_number = models.CharField(max_length=50, unique=True, db_index=True)
+    broker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True, related_name="whatsapp_contacts", db_constraint=False)
+    phone_number = models.CharField(max_length=50, db_index=True)
     name = models.CharField(max_length=200, blank=True, null=True)
+    wa_profile_name = models.CharField(max_length=200, blank=True, null=True)
     avatar_url = models.CharField(max_length=500, blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = "contacts"
+        constraints = [
+            models.UniqueConstraint(fields=["broker", "phone_number"], name="unique_broker_contact_phone")
+        ]
 
     def __str__(self):
         return f"{self.name or self.phone_number}"
 
 
 class Conversation(models.Model):
-    contact = models.OneToOneField(Contact, on_delete=models.CASCADE, related_name="conversation")
+    broker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True, related_name="whatsapp_conversations", db_constraint=False)
+    contact = models.ForeignKey(Contact, on_delete=models.CASCADE, related_name="conversations")
     group = models.ForeignKey(GroupDetail, on_delete=models.SET_NULL, null=True, blank=True, related_name="conversations")
     unread_count = models.IntegerField(default=0)
     last_message_text = models.TextField(blank=True, null=True)
@@ -30,12 +37,16 @@ class Conversation(models.Model):
 
     class Meta:
         db_table = "conversations"
+        constraints = [
+            models.UniqueConstraint(fields=["broker", "contact"], name="unique_broker_conversation")
+        ]
 
     def __str__(self):
         return f"Conversation with {self.contact.phone_number}"
 
 
 class Message(models.Model):
+    broker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True, related_name="whatsapp_messages", db_constraint=False)
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="messages")
     wamid = models.CharField(max_length=100, unique=True, db_index=True, null=True, blank=True)
     direction = models.CharField(max_length=10)  # "inbound" or "outbound"
@@ -68,3 +79,29 @@ class CannedResponse(models.Model):
 
     def __str__(self):
         return f"{self.shortcut} - {self.title}"
+
+
+class WhatsAppFlowConfig(models.Model):
+    broker_routing_mode = models.CharField(max_length=30, default="selected_broker")
+    selected_broker = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="flow_configs",
+        db_constraint=False
+    )
+    allowed_sides = models.CharField(max_length=20, default="BUY")  # BUY, SELL, BOTH
+    selected_ipo_ids = models.JSONField(default=list, blank=True)
+    pricing_mode = models.CharField(max_length=20, default="OPEN")  # OPEN, FIXED
+    is_rate_editable = models.BooleanField(default=True)
+    fixed_rates = models.JSONField(default=dict, blank=True)
+    updated_by = models.CharField(max_length=150, blank=True, null=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "whatsapp_flow_config"
+
+    def __str__(self):
+        return f"WhatsAppFlowConfig (Broker: {self.selected_broker_id}, Sides: {self.allowed_sides})"
+

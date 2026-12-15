@@ -3,15 +3,47 @@ import { useChat } from '../context/ChatContext';
 import { MessageBubble } from './MessageBubble';
 import { MessageComposer } from './MessageComposer';
 import { MediaViewerModal } from './MediaViewerModal';
-import { MessageSquare, Clock, Phone, ShieldCheck, User, ArrowLeft, ArrowDown } from 'lucide-react';
+import { MessageSquare, Clock, Phone, ShieldCheck, User, ArrowLeft, ArrowDown, Edit2, Check, X } from 'lucide-react';
 import { getBadgeDateString } from '../utils/dateUtils';
 
 export const ChatArea = () => {
-  const { activeConversation, clearActiveConversation, messages, loadingMessages } = useChat();
+  const { activeConversation, clearActiveConversation, messages, loadingMessages, updateContactName } = useChat();
   const messagesEndRef = useRef(null);
   const messagesContainerRef = useRef(null);
   const [previewMediaUrl, setPreviewMediaUrl] = useState(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
+
+  // Edit contact name state
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [editNameValue, setEditNameValue] = useState('');
+  const [savingName, setSavingName] = useState(false);
+
+  const startEditingName = () => {
+    setEditNameValue(contact.name || '');
+    setIsEditingName(true);
+  };
+
+  const handleSaveContactName = async () => {
+    if (!editNameValue.trim() || savingName) return;
+    setSavingName(true);
+    try {
+      await updateContactName(contact.id, editNameValue.trim());
+      setIsEditingName(false);
+    } catch (err) {
+      alert("Failed to update contact name: " + err.message);
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleKeyDownName = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSaveContactName();
+    } else if (e.key === 'Escape') {
+      setIsEditingName(false);
+    }
+  };
 
   const handleScroll = () => {
     if (!messagesContainerRef.current) return;
@@ -29,7 +61,8 @@ export const ChatArea = () => {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages]);
+    setIsEditingName(false);
+  }, [messages, activeConversation?.id]);
 
   if (!activeConversation) {
     return (
@@ -38,7 +71,7 @@ export const ChatArea = () => {
           <div className="empty-chat-icon">
             <MessageSquare size={44} />
           </div>
-          <h2 style={{ fontSize: '20px', color: 'var(--text-primary)' }}>ADwealth WhatsApp Inbox</h2>
+          <h2 style={{ fontSize: '20px', color: 'var(--text-primary)' }}>IPO Utility WhatsApp Inbox</h2>
           <p style={{ maxWidth: '400px', fontSize: '13.5px', lineHeight: '1.5' }}>
             Select a conversation from the left sidebar to view messages, receive live customer updates, and send replies.
           </p>
@@ -69,8 +102,8 @@ export const ChatArea = () => {
       {/* Active Chat Header */}
       <header className="chat-header">
         <div className="chat-header-user">
-          <button 
-            className="header-btn mobile-back-btn" 
+          <button
+            className="header-btn mobile-back-btn"
             onClick={clearActiveConversation}
             title="Back to conversations"
           >
@@ -79,9 +112,98 @@ export const ChatArea = () => {
           <div className="avatar">
             <User size={22} />
           </div>
-          <div className="chat-header-info">
-            <h2>{contact.name || `+${contact.phone_number}`}</h2>
-            <p>+{contact.phone_number}</p>
+          <div className="chat-header-info" style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            {isEditingName ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <input
+                  type="text"
+                  value={editNameValue}
+                  onChange={(e) => setEditNameValue(e.target.value)}
+                  onKeyDown={handleKeyDownName}
+                  autoFocus
+                  style={{
+                    fontSize: '15px',
+                    fontWeight: '600',
+                    padding: '2px 8px',
+                    borderRadius: '4px',
+                    border: '1px solid var(--accent-wa, #25d366)',
+                    background: 'var(--bg-input, #fff)',
+                    color: 'var(--text-primary, #111b21)',
+                    outline: 'none',
+                    minWidth: '160px'
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveContactName}
+                  disabled={savingName}
+                  style={{
+                    background: 'var(--accent-wa, #25d366)',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '4px',
+                    padding: '4px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center'
+                  }}
+                  title="Save Name"
+                >
+                  <Check size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingName(false)}
+                  style={{
+                    background: 'transparent',
+                    color: 'var(--text-secondary, #8696a0)',
+                    border: '1px solid var(--border-color, #e9edef)',
+                    borderRadius: '4px',
+                    padding: '4px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center'
+                  }}
+                  title="Cancel"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <h2 style={{ margin: 0, fontSize: '16px', fontWeight: '600' }}>
+                  {contact.name || `+${contact.phone_number}`}
+                </h2>
+                <button
+                  type="button"
+                  onClick={startEditingName}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--text-secondary, #8696a0)',
+                    cursor: 'pointer',
+                    padding: '2px 4px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    opacity: 0.75,
+                    transition: 'opacity 0.2s'
+                  }}
+                  onMouseEnter={(e) => e.currentTarget.style.opacity = '1'}
+                  onMouseLeave={(e) => e.currentTarget.style.opacity = '0.75'}
+                  title="Edit Contact Name"
+                >
+                  <Edit2 size={13} />
+                </button>
+              </div>
+            )}
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary, #8696a0)' }}>
+              +{contact.phone_number}
+              {contact.wa_profile_name && contact.wa_profile_name !== contact.name && (
+                <span style={{ marginLeft: '8px', color: 'var(--text-secondary, #8696a0)' }}>
+                  • WhatsApp Name: <strong>{contact.wa_profile_name}</strong>
+                </span>
+              )}
+            </p>
           </div>
         </div>
 
@@ -101,7 +223,7 @@ export const ChatArea = () => {
       </header>
 
       {/* Messages Timeline */}
-      <div 
+      <div
         className="messages-container"
         ref={messagesContainerRef}
         onScroll={handleScroll}
@@ -115,7 +237,7 @@ export const ChatArea = () => {
             Loading messages...
           </div>
         ) : messages.length > 0 ? (
-          (function() {
+          (function () {
             let lastDateStr = null;
             return messages.map((msg) => {
               const currentBadgeStr = getBadgeDateString(msg.timestamp);
@@ -129,8 +251,8 @@ export const ChatArea = () => {
                       <span className="date-badge">{currentBadgeStr}</span>
                     </div>
                   )}
-                  <MessageBubble 
-                    message={msg} 
+                  <MessageBubble
+                    message={msg}
                     onPreviewMedia={(url) => setPreviewMediaUrl(url)}
                   />
                 </React.Fragment>
@@ -147,8 +269,8 @@ export const ChatArea = () => {
 
       {/* Floating Scroll to Bottom Button */}
       {showScrollButton && (
-        <button 
-          className="scroll-to-bottom-btn" 
+        <button
+          className="scroll-to-bottom-btn"
           onClick={scrollToBottom}
           title="Scroll to latest messages"
           style={{
@@ -178,9 +300,9 @@ export const ChatArea = () => {
       <MessageComposer />
 
       {/* Media Preview Modal */}
-      <MediaViewerModal 
-        mediaUrl={previewMediaUrl} 
-        onClose={() => setPreviewMediaUrl(null)} 
+      <MediaViewerModal
+        mediaUrl={previewMediaUrl}
+        onClose={() => setPreviewMediaUrl(null)}
       />
     </main>
   );

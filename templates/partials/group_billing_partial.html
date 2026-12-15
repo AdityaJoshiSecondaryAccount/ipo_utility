@@ -1,7 +1,7 @@
 {% for table_data in group_tables %}
 <div class="group-section" style="margin-bottom: 5px;">
     {% if table_data.sme_html_table %}
-    <div>
+    <div class="group-subtable-wrapper">
         <h4 class="text-center">
             Group : {{ table_data.group.GroupName }} (SME IPOs)
             <button class="btn btn-sm btn-outline-primary ms-2"
@@ -14,7 +14,7 @@
     {% endif %}
 
     {% if table_data.mainboard_html_table %}
-    <div style="margin-top: 5px;">
+    <div class="group-subtable-wrapper" style="margin-top: 5px;">
         <h4 class="text-center">
             Group : {{ table_data.group.GroupName }}
             <button class="btn btn-sm btn-outline-primary ms-2"

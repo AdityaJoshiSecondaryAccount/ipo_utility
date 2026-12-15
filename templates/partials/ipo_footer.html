@@ -1,0 +1,38 @@
+{# Page links at the bottom of every IPO page. footer_active names the current page, whose button is greyed out. #}
+<style>
+    /* The only place the page links at the bottom are styled */
+    .footer { position: fixed; left: 0; bottom: 0; width: 100%; z-index: 999; display: flex; flex-wrap: wrap;
+              justify-content: center; gap: 8px; padding: 6px 10px; background-color: #686868; color: white; text-align: center; }
+    .footer .button { margin: 0; width: auto; white-space: nowrap; color: black; background-color: antiquewhite; }
+    .footer .button:hover { color: #fff; background-color: #23272b; }
+    .footer .button.disabled { color: #000; background-color: #ffddaf; border-color: #040404; }
+    .footer p { margin: 0; }
+
+    /* Phones and small tablets: the links follow the page, edge to edge, and cover nothing */
+    @media (max-width: 767.98px) {
+        .footer { position: static; width: 100vw; margin-left: calc(50% - 50vw); }
+    }
+    @media (max-width: 575.98px) {
+        .footer { display: grid; grid-template-columns: 1fr 1fr; padding: 10px 12px; }
+        .footer .button { width: 100%; white-space: normal; display: flex; align-items: center; justify-content: center; }
+        .footer p { grid-column: 1 / -1; }
+    }
+</style>
+<div class="footer">
+    {% if is_guest_view %}
+        <a href="/access-link/{{request.session.access}}/BUY" class="btn button btn-dark{% if footer_active == 'BUY_PAN' %} disabled{% endif %}"><span>Application Buy Order (PAN)</span></a>
+        <a href="/access-link/{{request.session.access}}/SELL" class="btn button btn-dark{% if footer_active == 'SELL_PAN' %} disabled{% endif %}"><span>Application Sell Order (PAN)</span></a>
+    {% elif not request.user.is_authenticated %}
+        <p>Access Denied</p>
+    {% else %}
+        {% if footer_active == 'SetRate' %}<a href="/{{IPOid}}/SetRate" class="btn button btn-dark disabled"><span>Set Rate</span></a>{% endif %}
+        <a {% if not is_customer %}href="/{{IPOid}}/BUY"{% else %}href="{% url 'place_order_customer' IPOid 'BUY' %}"{% endif %} class="btn button btn-dark{% if footer_active == 'BUY' %} disabled{% endif %}"><span>BUY</span></a>
+        <a {% if not is_customer %}href="/{{IPOid}}/SELL"{% else %}href="{% url 'place_order_customer' IPOid 'SELL' %}"{% endif %} class="btn button btn-dark{% if footer_active == 'SELL' %} disabled{% endif %}"><span>SELL</span></a>
+        <a href="/{{IPOid}}/Order" class="btn button btn-dark{% if footer_active == 'Orders' %} disabled{% endif %}"><span>Orders</span></a>
+        <a href="/{{IPOid}}/OrderDetail/BUY" class="btn button btn-dark{% if footer_active == 'BUY_PAN' %} disabled{% endif %}"><span>App. Buy Order (PAN)</span></a>
+        <a href="/{{IPOid}}/OrderDetail/SELL" class="btn button btn-dark{% if footer_active == 'SELL_PAN' %} disabled{% endif %}"><span>App. Sell Order (PAN)</span></a>
+        <a href="/{{IPOid}}/Billing" class="btn button btn-dark{% if footer_active == 'Billing' %} disabled{% endif %}"><span>Client Wise Billing</span></a>
+        <a href="/{{IPOid}}/Status" class="btn button btn-dark{% if footer_active == 'Status' %} disabled{% endif %}"><span>Group Wise Billing</span></a>
+        <a {% if not is_customer %}href="/{{IPOid}}/Dashboard/open"{% else %}href=""{% endif %} class="btn button btn-dark{% if footer_active == 'Analysis' %} disabled{% endif %}"><span>Analysis</span></a>
+    {% endif %}
+</div>

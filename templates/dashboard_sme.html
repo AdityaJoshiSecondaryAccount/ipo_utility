@@ -138,30 +138,8 @@
         width: 12.4%;
     }
 
-    .footer {
-        position: fixed;
-        left: 0;
-        bottom: 0;
-        width: 100%;
-        background-color: #686868;
-        color: white;
-        text-align: center;
-        padding: 5px 0px;
-        z-index: 999;
-    }
 
-    .button {
-        margin: 0px 10px;
-        color: black;
-        background-color: antiquewhite;
-        width: auto;
-    }   
 
-    .btn-dark.disabled, .btn-dark:disabled {
-        color: #000;
-        background-color: #ffddaf;
-        border-color: #040404;
-    }
   
     @media (min-width: 992px) and (max-width: 1382px){
         .nav-tabs .nav-link {
@@ -266,26 +244,7 @@
             margin: 0px -15px;
         }
     
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
 
-        .button {
-            margin: 0px 10px;
-            color: black;
-            background-color: antiquewhite;
-            width: auto;
-        }  
 
         .table{
             overflow-x: scroll;
@@ -596,18 +555,7 @@
 <br>
 <br> 
 
-    <div class="footer">
-        {% comment %} <a href="/{{IPOid}}/SetRate" class="btn button btn-dark"><span>Set Rate</span></a> {% endcomment %}
-        <a href="/{{IPOid}}/BUY" class="btn button btn-dark"><span>BUY</span></a>
-        <a href="/{{IPOid}}/SELL" class="btn button btn-dark"><span>SELL</span></a>
-        <a href="/{{IPOid}}/Order" class="btn button btn-dark"><span>Orders</span></a>
-        <a href="/{{IPOid}}/OrderDetail/BUY" class="btn button btn-dark" style="white-space: nowrap;"><span>App.-Buy Order Detail</span></a>
-        <a href="/{{IPOid}}/OrderDetail/SELL" class="btn button btn-dark" style="white-space: nowrap;"><span>App.-Sell Order Detail</span></a>
-        <a href="/{{IPOid}}/Billing" class="btn button btn-dark"><span>Client Wise Billing</span></a>
-        <a href="/{{IPOid}}/Status" class="btn button btn-dark"><span>Group Wise Billing</span></a>
-        <a href="/{{IPOid}}/Dashboard/A" class="btn button btn-dark disabled"><span>Analysis</span></a>
-        <!-- <a href="PremiumBilling" class="btn button btn-dark" style="white-space: nowrap;"><span>Premium Billing</span></a> -->
-    </div>
+    {% include "partials/ipo_footer.html" with footer_active='Analysis' %}
 <!-- JAVASCRIPT FOR ADDGROUP FORM VALIDATION -->
 <script>
     // Example starter JavaScript for disabling form submissions if there are invalid fields

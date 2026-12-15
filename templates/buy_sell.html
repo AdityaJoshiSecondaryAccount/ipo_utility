@@ -1,0 +1,240 @@
+{% extends 'basic.html' %}
+{% block title %} {{ IPOName }}-{{ side }} {% endblock %}
+{% block css %}
+{% load static %}
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+    /* BUY / SELL page. The order form's own styles are in partials/order_entry_styles.html (shared with the Trades pop-up). */
+    body { color: black; }
+    .navbar { padding: 0.5rem 0rem !important; }
+    label { font-weight: bold; }
+    .form-check-input { position: absolute; margin-top: -0.3rem !important; margin-left: auto !important; }
+
+    /* header and page */
+    h3.iponame {
+        background-color: white; height: 45px; margin: 35px 0 0; width: 100%; text-align: center;
+        font-size: 1.75rem; border-block-end: 3px solid #e9ecef; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    }
+    .oe-page { width: 100%; max-width: 98%; margin: 0 auto; padding: 10px 25px 10px; border-radius: 8px; margin-top: 85px; }
+    .oe-page.oe-buy { background-color: rgba(0, 123, 255, 0.05); }
+    .oe-page.oe-sell { background-color: rgba(220, 53, 69, 0.05); }
+    .oe-page.oe-buy .oe-side { color: #007bff; }
+    .oe-page.oe-sell .oe-side { color: #dc3545; }
+    h3.oe-side { margin: 0 0 10px; font-size: 1.75rem; font-weight: 800; border-block-end: 3px solid #e9ecef; }
+    .oe-page .row { margin-top: 0; max-width: none; }
+    .oe-addgroup { margin-bottom: 8px; }
+
+    /* recent orders */
+    .table-bordered { border: 2px solid #0009; }
+    .table thead th { padding: 0; vertical-align: bottom; border-bottom: 2px solid #0009; }
+    .table-bordered td, .table-bordered th { padding: 0; border: 1px solid #000; }
+    .containerhight { padding-bottom: 70px; }
+    .brd { margin-top: 0; border-bottom: groove #686868; }
+
+    /* footer navigation */
+
+    /* tablets and phones */
+    @media (max-width: 991.98px) {
+        .oe-page { padding: 8px 12px; }
+    }
+    @media (max-width: 575.98px) {
+        h3.iponame { font-size: 1.15rem; height: 38px; line-height: 38px; margin-top: 44px; }
+        .oe-page { margin-top: 92px; padding: 8px 8px 4px; max-width: 100%; }
+        .oe-page > .row { margin-left: 0; margin-right: 0; }
+        .oe-page > .row > [class*="col-"] { padding-left: 2px; padding-right: 2px; }
+        h3.oe-side { font-size: 1.4rem; }
+        .containerhight { padding-bottom: 80px; }
+    }
+
+    /* the navbar wraps onto two rows between 992 and 1199px: move the IPO name and the page down */
+    @media (min-width: 992px) and (max-width: 1199.98px) {
+        h3.iponame { margin-top: 60px; }
+        .oe-page { margin-top: 112px; }
+    }
+    @media (min-width: 576px) and (max-width: 991.98px) {
+        h3.iponame { margin-top: 86px; }
+        .oe-page { margin-top: 134px; }
+    }
+</style>
+{% include 'partials/order_entry_styles.html' %}
+{% endblock %}
+
+{% block body %}
+
+<div>
+    <h3 class="fixed-top iponame" style="z-index: 9; ">{{ IPOName }}</h3>
+</div>
+
+{% for message in messages %}
+    {% if messages %}
+        <div class="alert {{ message.tags }} alert-dismissible  fixed-top" id="successalerts" role="alert" style="position:fixed;">
+            <button type="button" class="close" data-dismiss="alert" aria-label="Close">
+            <span aria-hidden="true">&times;</span>
+            </button>
+            {{ message }}
+        </div>
+    {% endif %}
+{% endfor %}
+
+<div class="container rc oe-page oe-{{ side|lower }}">
+
+    <h3 class="oe-side">{{ side }}</h3>
+    <div class="row">
+
+        <div class="col-lg-2 order-lg-2 oe-addgroup">
+            <form action="/AddGroup/{{IPOid}}/{{ side }}" method="post" class="needs-validation ac" novalidate>
+                {% csrf_token %}
+                <div class="form-row">
+                    <div class="form-group col-7 col-sm-8 col-lg-12">
+                        <input type="text" name="GroupName" id="GroupName" class="form-control width addgc" placeholder="Add Group"
+                            aria-label="Rate" required>
+                        <div class="invalid-feedback" id="nameError">Enter Name.</div>
+                        <script>
+                            const input = document.getElementById("GroupName");
+                            const errorDiv = document.getElementById("nameError");
+
+                            input.addEventListener("input", function () {
+                                if (input.value.includes(",")|| input.value.includes("/")) {
+                                    errorDiv.textContent = "Commas (,) and slashes (/) are not allowed in the group name.";
+                                    errorDiv.style.display = "block";
+                                    input.setCustomValidity("Commas are not allowed.");
+                                    input.classList.add("is-invalid");
+                                } else {
+                                    errorDiv.textContent = "Please Enter Name.";
+                                    input.setCustomValidity("");
+                                    errorDiv.style.display = "none";
+                                    input.classList.remove("is-invalid");
+                                }
+                            });
+                        </script>
+                    </div>
+                    <div class="form-group col-5 col-sm-4 col-lg-12">
+                        <button type="submit" class="btn btn-outline-{{ btn_class }} addgc" style="width: 100%;"> Add Group</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="col-lg-10 order-lg-1">
+            {% include 'partials/order_entry_form.html' %}
+        </div>
+    </div>
+</div>
+
+<div class="container containerhight fc" style=" margin-top: 0%; margin-bottom: 4%; max-width: 98%;">
+    <p class="brd"></p>     
+    <div class="table-responsive text-nowrap">
+        
+        <h2 style="margin-top: 0.5%;"> Recent Orders : </h2>
+        <hr/ class="brdc">
+
+        <table id="bootstrapdatatable" class="table table-hover table-bordered" style="text-align: center;">
+
+            <thead>
+                <tr style="text-align: center;white-space: nowrap;" >
+                    <th scope="col">Sr No.&nbsp;</th>
+                    <th scope="col">Group Name&nbsp;</th>
+                    <th scope="col">Order Type&nbsp;</th>
+                    <th scope="col">Order Category&nbsp;</th>
+                    {%if IPOName.IPOType == "MAINBOARD" %}<th scope="col">Investor Type&nbsp;</th>{%endif%}
+                    <th scope="col">Premium Strike Price&nbsp;</th>
+                    <th scope="col">Qty&nbsp;</th>
+                    <th scope="col">Rate&nbsp;</th>
+                    <th scope="col">Date and Time&nbsp;</th>
+                    <th scope="col">Remark&nbsp;</th>
+                </tr>
+            </thead>
+            <tbody style="text-align: center; white-space: nowrap; font-family: 'Lucida Console', 'Courier New', monospace; font-size:1; ">
+                {% for i in product %}
+                    {% if forloop.counter < 6 %}
+                        <tr>
+                            <th scope="row">{{forloop.counter}}</th>
+                            <td style="text-transform: uppercase;">{{ i.OrderGroup.GroupName }}</td>
+                            <td>{{ i.OrderType }}</td>
+                            <td>{{ i.OrderCategory }}</td>
+                            {%if IPOName.IPOType == "MAINBOARD" %}<td>{{ i.InvestorType }}</td>{%endif%}
+                            <td>
+                                {% if i.OrderCategory == "Premium" %}
+                                    -
+                                {% else %}
+                                    {% if i.Method %}
+                                        {{ i.Method }}
+                                    {% else %}
+                                        Application
+                                    {% endif %}
+                                {% endif %}
+                            </td>
+                            <td><a {%if  i.OrderCategory != 'Premium'%} href="/{{IPOid}}/OrderDetail/{{i.OrderType}}/{{i.OrderGroup.GroupName}}/{{ i.OrderCategory }}/{{i.InvestorType}}/{{ i.OrderDate|date:"Ymd" }}/{{i.OrderTime|time:"His"}}{{i.id}}" style="color:blue; text-decoration: underline; "{%endif%}>{{ i.Quantity|floatformat:0 }}</a></td>
+                            <td>{{ i.Rate|floatformat:2 }}</td>
+                            <td>{{ i.OrderDate }} |&nbsp; {{i.OrderTime|time:"h:i:s A"}} </td>
+                            <td style="white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;" 
+                                tabindex="0"
+                                onclick="this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'"
+                                onblur="this.style.whiteSpace='nowrap'"
+                                title="Click to expand">
+                                {% if i.remark %}
+                                    {% if i.remark.tags %}{{ i.remark.tags|join:", " }}{% endif %}{% if i.remark.tags and i.remark.text %} - {% endif %}{% if i.remark.text %}{{ i.remark.text }}{% endif %}
+                                {% else %}
+                                    -
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endif %} 
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+    {% include "partials/ipo_footer.html" with footer_active=side %}
+
+<script>
+    // Hide only the close button after 5 seconds
+    setTimeout(function() {
+        document.querySelectorAll('.alert').forEach(function(btn) {
+            btn.style.display = 'none';
+        });
+    }, 5000); // 5 seconds
+</script>
+
+
+
+<script>
+    // Example starter JavaScript for disabling form submissions if there are invalid fields
+    (function () {
+        'use strict'
+
+        // Fetch all the forms we want to apply custom Bootstrap validation styles to
+        var forms = document.querySelectorAll('.needs-validation')
+
+        // Loop over them and prevent submission
+        Array.prototype.slice.call(forms)
+            .forEach(function (form) {
+                form.addEventListener('submit', function (event) {
+                    if (!form.checkValidity()) {
+                        event.preventDefault()
+                        event.stopPropagation()
+                    }
+
+                    form.classList.add('was-validated')
+                }, false)
+            })
+    })()
+</script>
+
+<script src="{% static 'JS/jquery.min.js' %}"></script>
+<script>
+    $("#successalerts").fadeTo(3000, 500).slideUp(500, function () {
+        $("#successalerts").slideUp(500);
+    });
+</script>
+
+
+
+{% include 'partials/order_entry_script.html' %}
+<script>
+    initOrderEntry(document.getElementById('placeOrderForm'));
+</script>
+
+{% include 'partials/ipo_shortcuts.html' %}
+{% endblock %}

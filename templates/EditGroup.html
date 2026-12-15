@@ -110,10 +110,10 @@
                 const errorDiv = document.getElementById("nameError");
 
                 input.addEventListener("input", function () {
-                    if (input.value.includes(",")) {
-                        errorDiv.textContent = "Commas are not allowed in the group name.";
+                    if (input.value.includes(",") || input.value.includes("/")) {
+                        errorDiv.textContent = "Commas (,) and slashes (/) are not allowed in the group name.";
                         errorDiv.style.display = "block";
-                        input.setCustomValidity("Commas are not allowed.");
+                        input.setCustomValidity("Commas (,) and slashes (/) are not allowed.");
                         input.classList.add("is-invalid");
                     } else {
                         errorDiv.textContent = "Please Enter Name.";

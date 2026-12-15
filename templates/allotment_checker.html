@@ -1,0 +1,1780 @@
+{% extends 'basic.html' %}
+{% load static %}
+{% block title %} Allotment Checker {% endblock %}
+
+{% block css %}
+<style>
+    :root {
+        --ac-grey: #686868;
+        --ac-grey-dark: #4f4f4f;
+        --ac-orange: #ffa53e;
+        --ac-cream: #fff4e3;
+        --ac-cream-strong: #ffddaf;
+        --ac-border: #dee2e6;
+        --ac-muted: #6c757d;
+        --ac-green: #198754;
+        --ac-red: #c0392b;
+    }
+
+    .ac-page {
+        max-width: 1150px;
+        margin: 0 auto;
+        padding: 1rem 1rem 4rem;
+        animation: acFadeIn 0.35s ease-in-out;
+    }
+
+    @keyframes acFadeIn {
+        from { opacity: 0; transform: translateY(8px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+
+    .ac-header {
+        text-align: center;
+        border-bottom: 2px solid #e9ecef;
+        margin-bottom: 1.25rem;
+        padding-bottom: .6rem;
+    }
+
+    .ac-header h1 {
+        font-weight: 500;
+        font-size: 2.1rem;
+        margin: 1.1rem 0 .2rem;
+        color: #000;
+    }
+
+    .ac-header p {
+        color: var(--ac-muted);
+        margin: 0;
+    }
+
+    /* ---------- Step cards ---------- */
+    .ac-card {
+        background: #fff;
+        border: 1px solid var(--ac-border);
+        border-radius: .6rem;
+        margin-bottom: 1rem;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, .05);
+    }
+
+    .ac-card-head {
+        display: flex;
+        align-items: center;
+        gap: .6rem;
+        padding: .7rem 1.1rem;
+        border-bottom: 1px solid var(--ac-border);
+        font-weight: 600;
+        font-size: 1.05rem;
+    }
+
+    .ac-step {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        background: var(--ac-grey);
+        color: #fff;
+        font-size: .85rem;
+        flex-shrink: 0;
+    }
+
+    .ac-card-body {
+        padding: 1rem 1.1rem;
+    }
+
+    .ac-label {
+        font-weight: 600;
+        color: #495057;
+        font-size: .9rem;
+        margin-bottom: .35rem;
+        display: block;
+    }
+
+    .ac-page .form-control {
+        border-radius: .5rem;
+        height: calc(2.25rem + 4px);
+    }
+
+    .ac-page textarea.form-control {
+        height: auto;
+    }
+
+    .ac-page .form-control:focus {
+        border-color: var(--ac-orange);
+        box-shadow: 0 0 0 .15rem rgba(255, 165, 62, .25);
+    }
+
+    .ac-help {
+        font-size: .82rem;
+        color: var(--ac-muted);
+        margin-top: .35rem;
+    }
+
+    .ac-link-btn {
+        background: none;
+        border: none;
+        padding: 0;
+        color: var(--ac-grey-dark);
+        font-size: .82rem;
+        text-decoration: underline;
+        cursor: pointer;
+    }
+
+    .ac-link-btn:disabled {
+        color: #adb5bd;
+        cursor: default;
+    }
+
+    /* ---------- Source choice tiles ---------- */
+    .ac-tiles {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: .75rem;
+        margin-bottom: 1rem;
+    }
+
+    .ac-tile {
+        border: 2px solid var(--ac-border);
+        border-radius: .6rem;
+        padding: .75rem .9rem;
+        background: #fff;
+        cursor: pointer;
+        text-align: left;
+        display: flex;
+        align-items: center;
+        gap: .75rem;
+        transition: border-color .15s, background .15s;
+        width: 100%;
+    }
+
+    .ac-tile:hover {
+        border-color: var(--ac-cream-strong);
+    }
+
+    .ac-tile:focus,
+    .ac-toggle button:focus,
+    .ac-stat:focus {
+        outline: none;
+    }
+
+    .ac-tile:focus-visible,
+    .ac-toggle button:focus-visible {
+        box-shadow: 0 0 0 .15rem rgba(255, 165, 62, .45);
+    }
+
+    .ac-tile.active {
+        border-color: var(--ac-orange);
+        background: var(--ac-cream);
+    }
+
+    .ac-tile .fa {
+        font-size: 1.4rem;
+        color: var(--ac-grey);
+        width: 26px;
+        text-align: center;
+    }
+
+    .ac-tile.active .fa {
+        color: #e8891a;
+    }
+
+    .ac-tile-title {
+        font-weight: 600;
+        color: #212529;
+        line-height: 1.2;
+    }
+
+    .ac-tile-sub {
+        font-size: .8rem;
+        color: var(--ac-muted);
+    }
+
+    /* ---------- Toggle groups (Buy/Sell, All/Pending) ---------- */
+    .ac-toggle {
+        display: inline-flex;
+        border: 1px solid var(--ac-border);
+        border-radius: .5rem;
+        overflow: hidden;
+        width: 100%;
+    }
+
+    .ac-toggle button {
+        flex: 1;
+        border: none;
+        background: #fff;
+        padding: .45rem .5rem;
+        font-size: .92rem;
+        color: #495057;
+        height: calc(2.25rem + 2px);
+    }
+
+    .ac-toggle button + button {
+        border-left: 1px solid var(--ac-border);
+    }
+
+    .ac-toggle button.active {
+        background: var(--ac-grey);
+        color: #fff;
+    }
+
+    .ac-save-box {
+        background: var(--ac-cream);
+        border: 1px solid var(--ac-cream-strong);
+        border-radius: .5rem;
+        padding: .6rem .8rem;
+        margin-top: .25rem;
+    }
+
+    .ac-save-box label {
+        font-weight: 600;
+        margin: 0;
+        cursor: pointer;
+    }
+
+    .ac-save-box input {
+        margin-right: .45rem;
+        cursor: pointer;
+    }
+
+    /* ---------- Excel drop zone ---------- */
+    .ac-drop {
+        border: 2px dashed #c8c8c8;
+        border-radius: .6rem;
+        padding: 1.4rem;
+        text-align: center;
+        cursor: pointer;
+        color: var(--ac-muted);
+        background: #fafafa;
+        transition: border-color .15s, background .15s;
+    }
+
+    .ac-drop:hover,
+    .ac-drop.dragover {
+        border-color: var(--ac-orange);
+        background: var(--ac-cream);
+    }
+
+    .ac-drop .fa {
+        font-size: 2rem;
+        color: #1d6f42;
+        display: block;
+        margin-bottom: .35rem;
+    }
+
+    .ac-drop-file {
+        font-weight: 600;
+        color: #212529;
+    }
+
+    /* ---------- Action bar ---------- */
+    .ac-action {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        flex-wrap: wrap;
+        border-top: 1px solid var(--ac-border);
+        padding: .9rem 1.1rem;
+    }
+
+    .ac-btn-main {
+        background: var(--ac-grey);
+        border: 1px solid var(--ac-grey);
+        color: #fff;
+        font-weight: 600;
+        padding: .55rem 1.6rem;
+        border-radius: .5rem;
+        font-size: 1rem;
+    }
+
+    .ac-btn-main:hover:not(:disabled) {
+        background: var(--ac-grey-dark);
+        color: #fff;
+    }
+
+    .ac-btn-main:disabled {
+        opacity: .65;
+    }
+
+    .ac-btn-soft {
+        background: antiquewhite;
+        border: 1px solid #e6d3b5;
+        color: #000;
+        border-radius: .5rem;
+        padding: .4rem .9rem;
+        font-size: .92rem;
+    }
+
+    .ac-btn-soft:hover:not(:disabled) {
+        background: var(--ac-cream-strong);
+    }
+
+    .ac-count {
+        color: var(--ac-muted);
+        font-size: .9rem;
+    }
+
+    .ac-progress-box {
+        flex: 1;
+        min-width: 220px;
+    }
+
+    .ac-progress {
+        height: 10px;
+        background: #e9ecef;
+        border-radius: 5px;
+        overflow: hidden;
+    }
+
+    .ac-progress-fill {
+        height: 100%;
+        width: 0;
+        background: var(--ac-orange);
+        transition: width .3s;
+    }
+
+    .ac-progress-text {
+        font-size: .85rem;
+        color: #495057;
+        margin-top: .3rem;
+    }
+
+    /* ---------- Results ---------- */
+    .ac-stats {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: .6rem;
+        margin-bottom: .9rem;
+    }
+
+    .ac-stat {
+        border: 1px solid var(--ac-border);
+        border-left-width: 4px;
+        border-radius: .5rem;
+        padding: .5rem .8rem;
+        cursor: pointer;
+        background: #fff;
+        user-select: none;
+        transition: background .15s;
+    }
+
+    .ac-stat:hover {
+        background: #f8f9fa;
+    }
+
+    .ac-stat.active {
+        background: var(--ac-cream);
+        box-shadow: 0 0 0 2px var(--ac-orange);
+    }
+
+    .ac-stat-count {
+        font-size: 1.5rem;
+        font-weight: 600;
+        line-height: 1.15;
+    }
+
+    .ac-stat-label {
+        font-size: .82rem;
+        color: var(--ac-muted);
+    }
+
+    .ac-stat[data-filter="all"] { border-left-color: var(--ac-grey); }
+    .ac-stat[data-filter="allotted"] { border-left-color: var(--ac-green); }
+    .ac-stat[data-filter="not_allotted"] { border-left-color: var(--ac-red); }
+    .ac-stat[data-filter="not_found"] { border-left-color: #adb5bd; }
+    .ac-stat[data-filter="error"] { border-left-color: #fd7e14; }
+
+    .ac-saved {
+        background: #eaf6ee;
+        border: 1px solid #b7e0c4;
+        color: #14532d;
+        border-radius: .5rem;
+        padding: .5rem .8rem;
+        font-size: .9rem;
+        margin-bottom: .9rem;
+    }
+
+    .ac-toolbar {
+        display: flex;
+        gap: .6rem;
+        align-items: center;
+        flex-wrap: wrap;
+        margin-bottom: .6rem;
+    }
+
+    .ac-search {
+        position: relative;
+        flex: 1;
+        min-width: 200px;
+        max-width: 360px;
+    }
+
+    .ac-search .fa {
+        position: absolute;
+        left: .7rem;
+        top: 50%;
+        transform: translateY(-50%);
+        color: #adb5bd;
+    }
+
+    .ac-search input {
+        padding-left: 2rem;
+        font-size: .92rem;
+        font-weight: 400;
+    }
+
+    .ac-table-wrap {
+        max-height: 62vh;
+        overflow: auto;
+        border: 1px solid var(--ac-border);
+        border-radius: .5rem;
+    }
+
+    .ac-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: .92rem;
+        margin: 0;
+    }
+
+    .ac-table thead th {
+        position: sticky;
+        top: 0;
+        background: var(--ac-grey);
+        color: #fff;
+        font-weight: 600;
+        padding: .55rem .6rem;
+        white-space: nowrap;
+        z-index: 1;
+        text-align: left;
+    }
+
+    .ac-table td {
+        padding: .5rem .6rem;
+        border-top: 1px solid #eef0f2;
+        vertical-align: middle;
+        text-align: left;
+    }
+
+    .ac-table .num {
+        text-align: right;
+    }
+
+    .ac-table tr.ac-row {
+        cursor: pointer;
+    }
+
+    .ac-table tr.ac-row:hover td {
+        background: var(--ac-cream);
+    }
+
+    .ac-table tr.ac-row.open td {
+        background: var(--ac-cream);
+        border-bottom: none;
+    }
+
+    .ac-chevron {
+        color: #adb5bd;
+        transition: transform .15s;
+        width: 12px;
+    }
+
+    .ac-row.open .ac-chevron {
+        transform: rotate(90deg);
+        color: var(--ac-grey);
+    }
+
+    .ac-detail td {
+        background: #fcfcfc;
+        padding: .3rem .6rem .7rem 2.2rem;
+    }
+
+    .ac-detail table {
+        width: 100%;
+        font-size: .86rem;
+        border: 1px solid #eee;
+        border-radius: .4rem;
+        background: #fff;
+    }
+
+    .ac-detail th {
+        background: #f1f3f5;
+        color: #495057;
+        font-weight: 600;
+        padding: .35rem .5rem;
+        text-align: left;
+    }
+
+    .ac-detail td.cell {
+        background: #fff;
+        padding: .35rem .5rem;
+        border-top: 1px solid #f1f3f5;
+    }
+
+    .ac-badge {
+        display: inline-block;
+        padding: .2rem .6rem;
+        border-radius: 1rem;
+        font-size: .8rem;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    .ac-badge-allotted { background: #d1f0dc; color: #0f5132; }
+    .ac-badge-not_allotted { background: #fde2e1; color: #842029; }
+    .ac-badge-not_found { background: #e9ecef; color: #495057; }
+    .ac-badge-error { background: #ffe5cc; color: #8a4500; }
+
+    .ac-reason {
+        display: block;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        font-size: .78rem;
+        color: #8a4500;
+        margin-top: .15rem;
+    }
+
+    .ac-bids {
+        font-size: .78rem;
+        color: var(--ac-muted);
+        margin-left: .35rem;
+    }
+
+    .ac-empty {
+        text-align: center;
+        color: var(--ac-muted);
+        padding: 1.5rem !important;
+    }
+
+    .ac-sub-name {
+        display: none;
+        font-size: .8rem;
+        color: var(--ac-muted);
+        font-weight: 400;
+    }
+
+    @media (max-width: 767px) {
+        .ac-header h1 { margin-top: 1.8rem; font-size: 1.8rem; }
+        .ac-tiles { grid-template-columns: 1fr; }
+        .ac-stats { grid-template-columns: repeat(3, 1fr); }
+        .ac-hide-sm { display: none; }
+        /* Keep Allotted and Status on screen: the name moves under the PAN */
+        .ac-hide-xs { display: none; }
+        .ac-sub-name { display: block; }
+        .ac-table td, .ac-table thead th { padding: .45rem .4rem; }
+        .ac-detail td { padding-left: .4rem; }
+    }
+
+    .ac-quota-box {
+        background: #f8f9fa;
+        border: 1px solid var(--ac-border);
+        border-radius: .5rem;
+        padding: .5rem .9rem;
+        margin: .7rem auto 0;
+        display: inline-flex;
+        align-items: center;
+        gap: .75rem;
+        font-size: .88rem;
+        color: #495057;
+    }
+    .ac-quota-badge {
+        font-weight: 600;
+        padding: .2rem .55rem;
+        border-radius: .35rem;
+        background: #e9ecef;
+        color: #212529;
+    }
+    .ac-quota-badge.low {
+        background: #fff3cd;
+        color: #856404;
+    }
+    .ac-quota-badge.empty {
+        background: #f8d7da;
+        color: #721c24;
+    }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="ac-page">
+    <div class="ac-header">
+        <h1>Allotment Checker</h1>
+        <p>Check IPO allotment directly from the registrar and save it to your orders.</p>
+        {% if has_access and quota %}
+        <div class="ac-quota-box" id="ac_quota_box">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--ac-grey); vertical-align: -2px;">
+                <path d="M12 2v2"></path>
+                <path d="M4.93 4.93l1.41 1.41"></path>
+                <path d="M20 12h2"></path>
+                <path d="M19.07 4.93l-1.41 1.41"></path>
+                <path d="M2 12h2"></path>
+                <path d="M16.24 7.76l-4.24 4.24"></path>
+                <circle cx="12" cy="12" r="9"></circle>
+            </svg>
+            <span>Daily Limit:</span>
+            <span class="ac-quota-badge {% if quota.remaining == 0 %}empty{% elif quota.remaining < 250 %}low{% endif %}" id="ac_quota_badge">
+                <span id="ac_quota_remaining">{{ quota.remaining }}</span> / <span id="ac_quota_limit">{{ quota.limit }}</span> remaining
+            </span>
+            <span class="text-muted" style="font-size: .8rem;" id="ac_quota_reset_text">
+                (Resets in {% widthratio quota.resets_in_seconds 3600 1 %}h)
+            </span>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if not has_access %}
+    <div class="alert alert-warning text-center">
+        Allotment checking is not enabled for this account. Please contact support to enable it.
+    </div>
+    {% else %}
+
+    <!-- Step 1: IPO -->
+    <div class="ac-card">
+        <div class="ac-card-head"><span class="ac-step">1</span> Choose the IPO</div>
+        <div class="ac-card-body">
+            <div class="row">
+                <div class="col-md-4 mb-2">
+                    <label class="ac-label" for="ac_registrar">Registrar</label>
+                    <select id="ac_registrar" class="form-control">
+                        <option value="">Loading...</option>
+                    </select>
+                </div>
+                <div class="col-md-8 mb-2">
+                    <label class="ac-label" for="ac_ipo">IPO Name</label>
+                    <select id="ac_ipo" class="form-control" disabled>
+                        <option value="">Select a registrar first</option>
+                    </select>
+                    <div class="ac-help">
+                        Don't see your IPO? <button type="button" id="ac_ipo_refresh" class="ac-link-btn" disabled>Refresh the list</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Step 2: PANs -->
+    <div class="ac-card">
+        <div class="ac-card-head"><span class="ac-step">2</span> Choose which PANs to check</div>
+        <div class="ac-card-body">
+            <div class="ac-tiles">
+                <button type="button" class="ac-tile" data-source="orders">
+                    <i class="fa fa-list-alt"></i>
+                    <span>
+                        <span class="ac-tile-title d-block">My Orders</span>
+                        <span class="ac-tile-sub">PANs from an IPO in IPO Utility</span>
+                    </span>
+                </button>
+                <button type="button" class="ac-tile active" data-source="paste">
+                    <i class="fa fa-keyboard-o"></i>
+                    <span>
+                        <span class="ac-tile-title d-block">Type or Paste</span>
+                        <span class="ac-tile-sub">Enter PANs yourself</span>
+                    </span>
+                </button>
+                <button type="button" class="ac-tile" data-source="excel">
+                    <i class="fa fa-file-excel-o"></i>
+                    <span>
+                        <span class="ac-tile-title d-block">Excel File</span>
+                        <span class="ac-tile-sub">Upload a list of PANs</span>
+                    </span>
+                </button>
+            </div>
+
+            <!-- My Orders -->
+            <div class="ac-panel" data-panel="orders" style="display: none;">
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                        <label class="ac-label" for="ac_local_ipo">IPO in IPO Utility</label>
+                        <select id="ac_local_ipo" class="form-control">
+                            <option value="">Select IPO</option>
+                            {% for ipo in local_ipos %}
+                            <option value="{{ ipo.id }}">{{ ipo.IPOName }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-3 col-6 mb-3">
+                        <span class="ac-label">Order Type</span>
+                        <div class="ac-toggle" id="ac_order_type">
+                            <button type="button" class="active" data-value="BUY">Buy</button>
+                            <button type="button" data-value="SELL">Sell</button>
+                        </div>
+                    </div>
+                    <div class="col-md-3 col-6 mb-3">
+                        <span class="ac-label">PANs</span>
+                        <div class="ac-toggle" id="ac_pan_scope">
+                            <button type="button" class="active" data-value="All">All</button>
+                            <button type="button" data-value="Pending" title="Only PANs whose allotment is still blank">Pending</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="ac-save-box">
+                    <label><input type="checkbox" id="ac_update_orders" checked>Save results to my orders</label>
+                    <div class="ac-help mt-1">
+                        Updates Alloted Qty, and fills Client Name, Demat No and Application No where they are empty.
+                        Values you have already entered are never overwritten.
+                    </div>
+                </div>
+            </div>
+
+            <!-- Type or Paste -->
+            <div class="ac-panel" data-panel="paste">
+                <textarea id="ac_paste" class="form-control" rows="6" placeholder="ABCDE1234F&#10;FGHIJ5678K&#10;KLMNO9012P"></textarea>
+                <div class="ac-help">One per line. You can also paste a column copied from Excel.</div>
+            </div>
+
+            <!-- Excel -->
+            <div class="ac-panel" data-panel="excel" style="display: none;">
+                <label class="ac-drop mb-0 d-block" id="ac_drop" for="ac_excel">
+                    <i class="fa fa-file-excel-o"></i>
+                    <span id="ac_drop_text">Click to choose an Excel file, or drag it here</span>
+                    <input type="file" id="ac_excel" accept=".xlsx,.xlsm,.xls,.csv" hidden>
+                </label>
+                <div class="mt-3" id="ac_excel_col_row" style="display: none;">
+                    <div class="row align-items-center">
+                        <div class="col-md-5">
+                            <label class="ac-label" for="ac_excel_col_select">Select Column</label>
+                            <select id="ac_excel_col_select" class="form-control"></select>
+                        </div>
+                        <div class="col-md-7 mt-3 mt-md-0">
+                            <span id="ac_excel_col_info" class="badge badge-light px-2 py-1" style="font-size: 0.85rem; border: 1px solid #ced4da; color: #495057;"></span>
+                        </div>
+                    </div>
+                </div>
+                <div class="ac-help">Auto-detects PAN / identifier column using regex and header names, or pick any column manually.</div>
+            </div>
+
+            <!-- Search by (only for paste / excel) -->
+            <div id="ac_search_type_row" class="mt-3" style="display: none;">
+                <div class="row">
+                    <div class="col-md-4">
+                        <label class="ac-label" for="ac_search_type">These values are</label>
+                        <select id="ac_search_type" class="form-control">
+                            <option value="pan">PAN numbers</option>
+                            <option value="application_no">Application numbers</option>
+                            <option value="dpid_clientid">DP ID / Client IDs</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="ac-action">
+            <button type="button" id="ac_check" class="ac-btn-main">
+                <i class="fa fa-search mr-1"></i> Check Allotment
+            </button>
+            <span id="ac_value_count" class="ac-count"></span>
+            <div id="ac_progress_box" class="ac-progress-box" style="display: none;">
+                <div class="ac-progress"><div id="ac_progress_fill" class="ac-progress-fill"></div></div>
+                <div id="ac_progress_text" class="ac-progress-text"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Results -->
+    <div class="ac-card" id="ac_results_card" style="display: none;">
+        <div class="ac-card-head d-flex align-items-center">
+            <i class="fa fa-check-circle" style="color: var(--ac-green);"></i>
+            <span id="ac_results_title">Results</span>
+            <span id="ac_duplicates_info" class="badge badge-light border ml-auto" style="display: none; font-size: .82rem; font-weight: normal; color: #6c757d;"></span>
+        </div>
+        <div class="ac-card-body">
+            <div class="ac-stats" id="ac_stats"></div>
+            <div id="ac_saved" class="ac-saved" style="display: none;"></div>
+
+            <div class="ac-toolbar">
+                <div class="ac-search">
+                    <i class="fa fa-search"></i>
+                    <input type="text" id="ac_filter_text" class="form-control" placeholder="Search PAN or name">
+                </div>
+                <div class="ml-auto d-flex" style="gap: .5rem;">
+                    <button type="button" id="ac_retry" class="ac-btn-soft" style="display: none;">
+                        <i class="fa fa-refresh mr-1"></i> Retry failed
+                    </button>
+                    <button type="button" id="ac_download" class="ac-btn-soft">
+                        <i class="fa fa-download mr-1"></i> Download Excel
+                    </button>
+                </div>
+            </div>
+
+            <div class="ac-table-wrap">
+                <table class="ac-table">
+                    <thead>
+                        <tr>
+                            <th style="width: 28px;"></th>
+                            <th class="ac-hide-xs" style="width: 48px;">#</th>
+                            <th id="ac_lookup_header">PAN</th>
+                            <th class="ac-hide-xs">Client Name</th>
+                            <th class="num ac-hide-sm">Applied</th>
+                            <th class="num">Allotted</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ac_results_body"></tbody>
+                </table>
+            </div>
+            <div class="ac-help">Click a row to see each application for that PAN.</div>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+{% if has_access %}
+<script src="{% static 'JS/xlsx.full.min.js' %}"></script>
+{{ pan_lookalikes|json_script:"pan-lookalikes" }}
+<script>
+    (function () {
+        const CSRF_TOKEN = '{{ csrf_token }}';
+        const BATCH_SIZE = 100;     // API limit per /allotment/check request
+        const CONCURRENCY = 5;      // spec: keep bulk checks between 3 and 7, default 5
+
+        const STATUS_LABELS = {
+            allotted: 'Allotted',
+            not_allotted: 'Not Allotted',
+            not_found: 'Not Found',
+            error: 'Failed',
+        };
+        const SEARCH_LABELS = {
+            pan: 'PAN',
+            application_no: 'Application No',
+            dpid_clientid: 'DP ID / Client ID',
+        };
+        const EXCEL_HEADERS = {
+            pan: ['pan', 'panno', 'pannumber', 'pancard'],
+            application_no: ['applicationno', 'appno', 'applicationnumber', 'application'],
+            dpid_clientid: ['dpid', 'clientid', 'dpidclientid', 'demat', 'demataccount', 'boid', 'dpclientid'],
+        };
+
+        const el = (id) => document.getElementById(id);
+        const registrarSelect = el('ac_registrar');
+        const ipoSelect = el('ac_ipo');
+        const searchTypeSelect = el('ac_search_type');
+        const checkButton = el('ac_check');
+        const localIpoSelect = el('ac_local_ipo');
+        const excelColSelect = el('ac_excel_col_select');
+
+        let source = 'paste';
+        let excelRows = [];
+        let excelValues = [];
+        // The uploaded file itself ({ data, name, sheetName }), so the download can give the user
+        // back their own file with the results added as new columns.
+        let excelFile = null;
+        // The applications of the orders whose PANs were loaded (one row each in the download)
+        let orderRows = [];
+        let selectedExcelCol = null;
+        let busy = false;
+
+        // Last run state, used by the results table, retry and download
+        let run = null;
+        let openRows = new Set();
+
+        function escapeHtml(value) {
+            return String(value == null ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        function alertMessage(message, icon) {
+            if (window.Swal) {
+                Swal.fire({ text: message, icon: icon || 'warning', confirmButtonColor: '#686868' });
+            } else {
+                alert(message);
+            }
+        }
+
+        function toggleValue(id) {
+            return el(id).querySelector('button.active').dataset.value;
+        }
+
+        document.querySelectorAll('.ac-toggle').forEach((group) => {
+            group.querySelectorAll('button').forEach((button) => {
+                button.addEventListener('click', () => {
+                    group.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === button));
+                });
+            });
+        });
+
+        async function getJson(url) {
+            const response = await fetch(url, { credentials: 'same-origin' });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || data.success === false) {
+                throw new Error(data.message || `Request failed (${response.status})`);
+            }
+            return data;
+        }
+
+        // ---------- Step 1: Registrar / IPO ----------
+
+        async function loadRegistrars() {
+            try {
+                const data = await getJson('/allotment-checker/registrars');
+                registrarSelect.innerHTML = '<option value="">Select Registrar</option>';
+                data.data.forEach((registrar) => {
+                    const opt = document.createElement('option');
+                    opt.value = registrar.id;
+                    opt.textContent = registrar.name;
+                    registrarSelect.add(opt);
+                });
+            } catch (error) {
+                registrarSelect.innerHTML = '<option value="">Could not load registrars</option>';
+                alertMessage(error.message, 'error');
+            }
+        }
+
+        async function loadIpos(refresh) {
+            const registrar = registrarSelect.value;
+            ipoSelect.disabled = true;
+            el('ac_ipo_refresh').disabled = true;
+            if (!registrar) {
+                ipoSelect.innerHTML = '<option value="">Select a registrar first</option>';
+                return;
+            }
+            ipoSelect.innerHTML = '<option value="">Loading IPOs...</option>';
+            try {
+                const url = `/allotment-checker/ipos?registrar=${encodeURIComponent(registrar)}${refresh ? '&refresh=1' : ''}`;
+                const data = await getJson(url);
+                if (!data.data.length) {
+                    ipoSelect.innerHTML = '<option value="">No live IPOs for this registrar</option>';
+                } else {
+                    ipoSelect.innerHTML = '<option value="">Select IPO</option>';
+                    data.data.forEach((ipo) => {
+                        const opt = document.createElement('option');
+                        opt.value = ipo.ipo_id;
+                        opt.textContent = ipo.ipo_name;
+                        opt.dataset.name = ipo.ipo_name;
+                        ipoSelect.add(opt);
+                    });
+                    ipoSelect.disabled = false;
+                }
+            } catch (error) {
+                ipoSelect.innerHTML = '<option value="">Could not load IPOs</option>';
+                alertMessage(error.message, 'error');
+            }
+            el('ac_ipo_refresh').disabled = false;
+        }
+
+        function firstWord(name) {
+            return String(name || '').trim().split(/\s+/)[0].toUpperCase().replace(/[^A-Z0-9]/g, '');
+        }
+
+        // Pre-select the matching IPO from IPO Utility when the registrar IPO is picked
+        ipoSelect.addEventListener('change', () => {
+            const option = ipoSelect.options[ipoSelect.selectedIndex];
+            if (!option || !option.dataset.name || localIpoSelect.value) return;
+            const word = firstWord(option.dataset.name);
+            const match = Array.from(localIpoSelect.options).find((o) => o.value && firstWord(o.textContent) === word);
+            if (match) localIpoSelect.value = match.value;
+        });
+
+        function syncSearchTypeOptions() {
+            // KFintech does not support lookup by Application Number
+            const kfintech = registrarSelect.value === 'kfintech';
+            searchTypeSelect.querySelector('option[value="application_no"]').disabled = kfintech;
+            if (source === 'orders' || (kfintech && searchTypeSelect.value === 'application_no')) {
+                searchTypeSelect.value = 'pan';
+            }
+            el('ac_search_type_row').style.display = source === 'orders' ? 'none' : '';
+        }
+
+        registrarSelect.addEventListener('change', () => {
+            syncSearchTypeOptions();
+            loadIpos(false);
+        });
+        el('ac_ipo_refresh').addEventListener('click', () => loadIpos(true));
+
+        // ---------- Step 2: PAN source ----------
+
+        document.querySelectorAll('.ac-tile').forEach((tile) => {
+            tile.addEventListener('click', () => {
+                source = tile.dataset.source;
+                document.querySelectorAll('.ac-tile').forEach((t) => t.classList.toggle('active', t === tile));
+                document.querySelectorAll('.ac-panel').forEach((panel) => {
+                    panel.style.display = panel.dataset.panel === source ? '' : 'none';
+                });
+                syncSearchTypeOptions();
+                updateValueCount();
+            });
+        });
+
+        const HOMOGLYPH_MAP = JSON.parse(document.getElementById('pan-lookalikes').textContent);
+
+        // the same reading as clean_pan() in allotment_checker_views.py
+        function cleanPan(raw) {
+            return Array.from(String(raw == null ? '' : raw).normalize('NFKC'), ch => HOMOGLYPH_MAP[ch] || ch)
+                .join('').replace(/[^\p{L}\p{N}]+|[\u115F\u1160]/gu, '').toUpperCase();
+        }
+
+        function cleanLookupValue(raw, searchType) {
+            let value = String(raw == null ? '' : raw).trim();
+            if (searchType === 'pan') {
+                return cleanPan(value);
+            }
+            return value.replace(/\s+/g, '');
+        }
+
+        function parseValuesWithMeta(values) {
+            const searchType = searchTypeSelect.value;
+            const seen = new Set();
+            const unique = [];
+            let duplicateCount = 0;
+
+            values.forEach((raw) => {
+                const value = cleanLookupValue(raw, searchType);
+                if (!value) return;
+                if (seen.has(value)) {
+                    duplicateCount++;
+                } else {
+                    seen.add(value);
+                    unique.push(value);
+                }
+            });
+
+            return { unique: unique, duplicates: duplicateCount, total: unique.length + duplicateCount };
+        }
+
+        function uniqueValues(values) {
+            return parseValuesWithMeta(values).unique;
+        }
+
+        function pastedValuesMeta() {
+            const lines = el('ac_paste').value.split(/\r?\n/);
+            return parseValuesWithMeta(lines);
+        }
+
+        function pastedValues() {
+            return pastedValuesMeta().unique;
+        }
+
+        function normalizeHeader(header) {
+            return String(header == null ? '' : header).toLowerCase().replace(/[^a-z0-9]/g, '');
+        }
+
+        const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+
+        function getExcelColumnLetter(index) {
+            let letter = '';
+            let n = index;
+            while (n >= 0) {
+                letter = String.fromCharCode((n % 26) + 65) + letter;
+                n = Math.floor(n / 26) - 1;
+            }
+            return letter;
+        }
+
+        function populateExcelColumnDropdown(rows) {
+            excelColSelect.innerHTML = '';
+            if (!rows || !rows.length) {
+                el('ac_excel_col_row').style.display = 'none';
+                return;
+            }
+
+            // Find max columns in the first 20 rows
+            let maxCols = 0;
+            const scanRows = Math.min(rows.length, 20);
+            for (let r = 0; r < scanRows; r++) {
+                if (rows[r] && rows[r].length > maxCols) maxCols = rows[r].length;
+            }
+
+            if (maxCols === 0) {
+                el('ac_excel_col_row').style.display = 'none';
+                return;
+            }
+
+            // Header row candidate is first row with text
+            const headerRow = rows[0] || [];
+            const accepted = EXCEL_HEADERS[searchTypeSelect.value] || [];
+
+            // Score each column based on header name match + regex match in data cells
+            let bestCol = 0;
+            let bestScore = -1;
+            let detectedReason = '';
+
+            const options = [];
+            for (let c = 0; c < maxCols; c++) {
+                const colLetter = getExcelColumnLetter(c);
+                const headerText = String(headerRow[c] || '').trim();
+                const normHeader = normalizeHeader(headerText);
+
+                // Sample up to 50 non-empty data rows
+                let regexMatches = 0;
+                let sampleCount = 0;
+                for (let r = 1; r < Math.min(rows.length, 51); r++) {
+                    const cellVal = String((rows[r] || [])[c] || '').trim().toUpperCase();
+                    if (cellVal) {
+                        sampleCount++;
+                        if (searchTypeSelect.value === 'pan' && PAN_REGEX.test(cellVal)) {
+                            regexMatches++;
+                        }
+                    }
+                }
+
+                const isHeaderMatch = accepted.includes(normHeader);
+                let score = 0;
+                if (isHeaderMatch) score += 50;
+                if (sampleCount > 0) {
+                    score += Math.round((regexMatches / sampleCount) * 100);
+                }
+
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestCol = c;
+                    if (isHeaderMatch) {
+                        detectedReason = `Auto-detected: "${headerText}"`;
+                    } else if (regexMatches > 0) {
+                        detectedReason = `Auto-detected: Column ${colLetter} (matches PAN format)`;
+                    }
+                }
+
+                const label = headerText ? `Column ${colLetter}: ${headerText}` : `Column ${colLetter}`;
+                options.push({ col: c, label: label, regexMatches: regexMatches });
+            }
+
+            options.forEach((opt) => {
+                const optEl = document.createElement('option');
+                optEl.value = opt.col;
+                optEl.textContent = opt.label;
+                excelColSelect.appendChild(optEl);
+            });
+
+            selectedExcelCol = bestCol;
+            excelColSelect.value = bestCol;
+            el('ac_excel_col_row').style.display = '';
+
+            if (bestScore > 0 && detectedReason) {
+                el('ac_excel_col_info').textContent = detectedReason;
+                el('ac_excel_col_info').style.display = '';
+            } else {
+                el('ac_excel_col_info').textContent = `Using Column ${getExcelColumnLetter(bestCol)}`;
+                el('ac_excel_col_info').style.display = '';
+            }
+        }
+
+        function excelColumn(targetCol) {
+            return (targetCol !== undefined && targetCol !== null) ? Number(targetCol) : (selectedExcelCol || 0);
+        }
+
+        // Row 0 is a header when it looks like one (e.g. "PAN", or any non-PAN text in a PAN column)
+        function excelHasHeader(rows, col) {
+            if (!rows || rows.length < 2) return false;
+            const firstVal = String((rows[0] || [])[col] || '').trim().toUpperCase();
+            const accepted = EXCEL_HEADERS[searchTypeSelect.value] || [];
+            return accepted.includes(normalizeHeader(firstVal)) || (searchTypeSelect.value === 'pan' && !PAN_REGEX.test(firstVal));
+        }
+
+        function readExcelValuesMeta(rows, targetCol) {
+            if (!rows || !rows.length) return { unique: [], duplicates: 0, total: 0 };
+            const col = excelColumn(targetCol);
+            const startRow = excelHasHeader(rows, col) ? 1 : 0;
+            return parseValuesWithMeta(rows.slice(startRow).map((line) => (line || [])[col]));
+        }
+
+        function readExcelValues(rows, targetCol) {
+            return readExcelValuesMeta(rows, targetCol).unique;
+        }
+
+        function fileExtension(name) {
+            const match = /\.([^.]+)$/.exec(name || '');
+            return match ? match[1].toLowerCase() : '';
+        }
+
+        // CSV is read as plain text so values like 00123 or dates come back exactly as written.
+        function excelReadOptions(name) {
+            return fileExtension(name) === 'csv'
+                ? { type: 'array', raw: true }
+                : { type: 'array', cellNF: true, cellStyles: true, bookVBA: true };
+        }
+
+        // Excel's General format shows long numbers as 1.20816E+15; lookups need every digit.
+        function isLongNumber(cell, text) {
+            return cell.t === 'n' && Number.isInteger(cell.v) && /e/i.test(text || '');
+        }
+
+        function keepLongNumbers(ws) {
+            Object.keys(ws).forEach((address) => {
+                const cell = ws[address];
+                if (address[0] !== '!' && isLongNumber(cell, cell.w)) cell.w = String(cell.v);
+            });
+        }
+
+        function readExcelFile(file) {
+            excelRows = [];
+            excelValues = [];
+            excelFile = null;
+            selectedExcelCol = null;
+            el('ac_excel_col_row').style.display = 'none';
+            el('ac_drop_text').textContent = 'Click to choose an Excel file, or drag it here';
+            if (!file) {
+                updateValueCount();
+                return;
+            }
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const wb = XLSX.read(data, excelReadOptions(file.name));
+                    const ws = wb.Sheets[wb.SheetNames[0]];
+                    keepLongNumbers(ws);
+                    excelRows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+                    excelFile = { data: data, name: file.name, sheetName: wb.SheetNames[0] };
+                    populateExcelColumnDropdown(excelRows);
+                    excelValues = readExcelValues(excelRows, selectedExcelCol);
+                    el('ac_drop_text').innerHTML = `<span class="ac-drop-file">${escapeHtml(file.name)}</span><br>Click to choose a different file`;
+                } catch (error) {
+                    alertMessage('Could not read this Excel file.', 'error');
+                }
+                updateValueCount();
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        el('ac_excel_col_select').addEventListener('change', (e) => {
+            selectedExcelCol = Number(e.target.value);
+            const colLetter = getExcelColumnLetter(selectedExcelCol);
+            el('ac_excel_col_info').textContent = `Using Column ${colLetter}`;
+            if (excelRows.length) {
+                excelValues = readExcelValues(excelRows, selectedExcelCol);
+            }
+            updateValueCount();
+        });
+
+        el('ac_excel').addEventListener('change', (event) => readExcelFile(event.target.files[0]));
+
+        const drop = el('ac_drop');
+        ['dragenter', 'dragover'].forEach((name) => drop.addEventListener(name, (e) => {
+            e.preventDefault();
+            drop.classList.add('dragover');
+        }));
+        ['dragleave', 'drop'].forEach((name) => drop.addEventListener(name, (e) => {
+            e.preventDefault();
+            drop.classList.remove('dragover');
+        }));
+        drop.addEventListener('drop', (e) => readExcelFile(e.dataTransfer.files[0]));
+
+        searchTypeSelect.addEventListener('change', () => {
+            if (excelRows.length) {
+                populateExcelColumnDropdown(excelRows);
+                excelValues = readExcelValues(excelRows, selectedExcelCol);
+            }
+            updateValueCount();
+        });
+        el('ac_paste').addEventListener('input', updateValueCount);
+
+        function updateValueCount() {
+            let meta = null;
+            if (source === 'paste') meta = pastedValuesMeta();
+            if (source === 'excel' && excelRows.length) meta = readExcelValuesMeta(excelRows, selectedExcelCol);
+
+            if (!meta || meta.total === 0) {
+                el('ac_value_count').innerHTML = '';
+                return;
+            }
+
+            let text = `<b>${meta.unique.length}</b> to check`;
+            if (meta.duplicates > 0) {
+                text += ` <span class="badge badge-warning text-dark ml-1" style="font-size: .8rem; font-weight: 500; background: #fff3cd; border: 1px solid #ffeeba;" title="${meta.duplicates} duplicate ${searchTypeSelect.value.toUpperCase()} entries ignored">(${meta.duplicates} duplicate${meta.duplicates === 1 ? '' : 's'} ignored)</span>`;
+            }
+            el('ac_value_count').innerHTML = text;
+        }
+
+        async function collectValues() {
+            orderRows = [];
+            if (source === 'paste') return pastedValues();
+            if (source === 'excel') return excelValues.slice();
+
+            if (!localIpoSelect.value) throw new Error('Select the IPO in IPO Utility whose orders you want to check.');
+            const form = new FormData();
+            form.append('local_ipo_id', localIpoSelect.value);
+            form.append('order_type', toggleValue('ac_order_type'));
+            form.append('pan_scope', toggleValue('ac_pan_scope'));
+            const response = await fetch('/allotment-checker/order-pans', {
+                method: 'POST',
+                headers: { 'X-CSRFToken': CSRF_TOKEN },
+                body: form,
+                credentials: 'same-origin',
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || data.success === false) {
+                throw new Error(data.message || 'Could not load PANs from orders.');
+            }
+            orderRows = data.orders || [];
+            return data.pancards;
+        }
+
+        // ---------- Checking ----------
+
+        function setProgress(done, total) {
+            const pct = total ? Math.round((done / total) * 100) : 0;
+            el('ac_progress_fill').style.width = `${pct}%`;
+            el('ac_progress_text').textContent = done < total
+                ? `Checking ${done} of ${total}... please keep this page open`
+                : `Done, checked ${total}`;
+        }
+
+        function setBusy(value) {
+            busy = value;
+            checkButton.disabled = value;
+            el('ac_retry').disabled = value;
+            checkButton.innerHTML = value
+                ? '<i class="fa fa-spinner fa-spin mr-1"></i> Checking...'
+                : '<i class="fa fa-search mr-1"></i> Check Allotment';
+            el('ac_value_count').style.display = value ? 'none' : '';
+        }
+
+        function updateQuotaUI(quota) {
+            if (!quota) return;
+            const remainingEl = el('ac_quota_remaining');
+            const limitEl = el('ac_quota_limit');
+            const badgeEl = el('ac_quota_badge');
+            const resetTextEl = el('ac_quota_reset_text');
+
+            if (remainingEl) remainingEl.textContent = quota.remaining;
+            if (limitEl) limitEl.textContent = quota.limit;
+            if (badgeEl) {
+                badgeEl.classList.remove('low', 'empty');
+                if (quota.remaining === 0) badgeEl.classList.add('empty');
+                else if (quota.remaining < 250) badgeEl.classList.add('low');
+            }
+            if (resetTextEl && quota.resets_in_seconds !== undefined) {
+                const hours = Math.floor(quota.resets_in_seconds / 3600);
+                const mins = Math.floor((quota.resets_in_seconds % 3600) / 60);
+                const timeStr = hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
+                resetTextEl.textContent = `(Resets in ${timeStr})`;
+            }
+        }
+
+        async function checkBatch(values) {
+            const payload = {
+                registrar: run.registrar,
+                ipo_id: run.ipoId,
+                ipo_name: run.ipoName,
+                search_type: run.searchType,
+                values: values,
+            };
+            if (run.updateOrders) payload.update_orders = run.updateOrders;
+            try {
+                const response = await fetch('/allotment-checker/check', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+                    body: JSON.stringify(payload),
+                    credentials: 'same-origin',
+                });
+                const data = await response.json().catch(() => ({}));
+                if (data && data.quota) {
+                    updateQuotaUI(data.quota);
+                }
+                if (response.status === 429 || (data && data.quota_exceeded)) {
+                    const quotaErr = new Error(data.message || 'Daily limit reached.');
+                    quotaErr.isQuotaExceeded = true;
+                    throw quotaErr;
+                }
+                if (!response.ok || data.success === false) {
+                    throw new Error(data.message || `Request failed (${response.status})`);
+                }
+                return data;
+            } catch (error) {
+                if (error.isQuotaExceeded) {
+                    throw error;
+                }
+                // Mark the whole batch as failed so it can be retried
+                const rows = values.map((value) => ({
+                    search_value: value, status: 'error', applicant_name: '', application_number: '',
+                    dp_id_client_id: '', category: '', shares_applied: 0, shares_allotted: 0,
+                    error_reason: error.message,
+                }));
+                const valueStatus = {};
+                values.forEach((value) => { valueStatus[value] = 'error'; });
+                return { rows: rows, value_status: valueStatus, saved: null };
+            }
+        }
+
+        async function processValues(values) {
+            const batches = [];
+            for (let i = 0; i < values.length; i += BATCH_SIZE) {
+                batches.push(values.slice(i, i + BATCH_SIZE));
+            }
+            let done = 0;
+            setProgress(0, values.length);
+            el('ac_progress_box').style.display = '';
+
+            let next = 0;
+            let abortedReason = null;
+
+            async function worker() {
+                while (next < batches.length && !abortedReason) {
+                    const batch = batches[next++];
+                    let data;
+                    try {
+                        data = await checkBatch(batch);
+                    } catch (err) {
+                        if (err.isQuotaExceeded) {
+                            abortedReason = err.message;
+                            break;
+                        }
+                        throw err;
+                    }
+                    const rowsByValue = {};
+                    data.rows.forEach((row) => {
+                        (rowsByValue[row.search_value] = rowsByValue[row.search_value] || []).push(row);
+                    });
+                    Object.keys(data.value_status).forEach((value) => {
+                        run.results.set(value, { status: data.value_status[value], rows: rowsByValue[value] || [] });
+                    });
+                    if (data.saved) {
+                        Object.keys(run.saved).forEach((key) => { run.saved[key] += data.saved[key] || 0; });
+                    }
+                    done += batch.length;
+                    setProgress(done, values.length);
+                    renderResults();
+                }
+            }
+            await Promise.all(Array.from({ length: Math.min(CONCURRENCY, batches.length) }, worker));
+
+            if (abortedReason) {
+                alertMessage(abortedReason, 'error');
+                return false;
+            }
+            return true;
+        }
+
+        checkButton.addEventListener('click', async () => {
+            if (busy) return;
+            const ipoOption = ipoSelect.options[ipoSelect.selectedIndex];
+            if (!registrarSelect.value || !ipoSelect.value || !ipoOption) {
+                alertMessage('Please choose the registrar and IPO in step 1.');
+                return;
+            }
+
+            setBusy(true);
+            try {
+                const values = await collectValues();
+                if (!values.length) {
+                    throw new Error(source === 'orders'
+                        ? 'No PANs found in these orders.'
+                        : 'Please add at least one value to check.');
+                }
+
+                let updateOrders = null;
+                if (source === 'orders' && el('ac_update_orders').checked) {
+                    updateOrders = { local_ipo_id: localIpoSelect.value, order_type: toggleValue('ac_order_type') };
+                }
+
+                run = {
+                    registrar: registrarSelect.value,
+                    ipoId: ipoSelect.value,
+                    ipoName: ipoOption.dataset.name,
+                    searchType: searchTypeSelect.value,
+                    updateOrders: updateOrders,
+                    values: values,
+                    results: new Map(),
+                    saved: { orders: 0, names: 0, application_numbers: 0, demat_numbers: 0 },
+                    filter: 'all',
+                    // Snapshot of the uploaded file and column, so the download still matches these
+                    // results if the user picks another file or column afterwards.
+                    orders: source === 'orders' ? orderRows : null,
+                    upload: (source === 'excel' && excelFile) ? {
+                        data: excelFile.data,
+                        name: excelFile.name,
+                        sheetName: excelFile.sheetName,
+                        col: excelColumn(selectedExcelCol),
+                        hasHeader: excelHasHeader(excelRows, excelColumn(selectedExcelCol)),
+                    } : null,
+                };
+                openRows = new Set();
+                el('ac_filter_text').value = '';
+                el('ac_lookup_header').textContent = SEARCH_LABELS[run.searchType];
+                el('ac_results_title').textContent = `Results: ${run.ipoName}`;
+
+                // Display duplicate count badge in results card header if any duplicates were detected
+                let duplicateCount = 0;
+                if (source === 'paste') duplicateCount = pastedValuesMeta().duplicates;
+                if (source === 'excel' && excelRows.length) duplicateCount = readExcelValuesMeta(excelRows, selectedExcelCol).duplicates;
+                const dupInfoEl = el('ac_duplicates_info');
+                if (dupInfoEl) {
+                    if (duplicateCount > 0) {
+                        dupInfoEl.textContent = `${duplicateCount} duplicate ${searchTypeSelect.value.toUpperCase()} entries ignored`;
+                        dupInfoEl.style.display = '';
+                    } else {
+                        dupInfoEl.style.display = 'none';
+                    }
+                }
+
+                el('ac_results_card').style.display = '';
+                renderResults();
+                el('ac_results_card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+                const ok = await processValues(values);
+                if (ok && run && run.results.size > 0) {
+                    downloadResults();
+                }
+            } catch (error) {
+                alertMessage(error.message);
+            }
+            setBusy(false);
+        });
+
+        el('ac_retry').addEventListener('click', async () => {
+            if (busy || !run) return;
+            const failed = run.values.filter((value) => {
+                const result = run.results.get(value);
+                return result && result.status === 'error' &&
+                    !result.rows.some((row) => row.error_reason === 'Invalid PAN format');
+            });
+            if (!failed.length) return;
+            setBusy(true);
+            const ok = await processValues(failed);
+            if (ok && run && run.results.size > 0) {
+                downloadResults();
+            }
+            setBusy(false);
+        });
+
+        // ---------- Results ----------
+
+        function summaryCounts() {
+            const counts = { all: 0, allotted: 0, not_allotted: 0, not_found: 0, error: 0 };
+            run.results.forEach((result) => {
+                counts.all += 1;
+                counts[result.status] = (counts[result.status] || 0) + 1;
+            });
+            return counts;
+        }
+
+        function savedMessage() {
+            const s = run.saved;
+            if (!run.updateOrders || !s.orders) return '';
+            const parts = [`Alloted Qty updated on <b>${s.orders}</b> order${s.orders === 1 ? '' : 's'}`];
+            if (s.names) parts.push(`<b>${s.names}</b> client name${s.names === 1 ? '' : 's'} added`);
+            if (s.application_numbers) parts.push(`<b>${s.application_numbers}</b> application no added`);
+            if (s.demat_numbers) parts.push(`<b>${s.demat_numbers}</b> demat no added`);
+            return `<i class="fa fa-check mr-1"></i> Saved to your orders: ${parts.join(' · ')}`;
+        }
+
+        function badge(status) {
+            return `<span class="ac-badge ac-badge-${escapeHtml(status)}">${escapeHtml(STATUS_LABELS[status] || status)}</span>`;
+        }
+
+        function renderStats(counts) {
+            const items = [['all', 'Checked']].concat(Object.entries(STATUS_LABELS));
+            el('ac_stats').innerHTML = items.map(([key, label]) => `
+                <div class="ac-stat ${run.filter === key ? 'active' : ''}" data-filter="${key}" title="Show ${label.toLowerCase()} only">
+                    <div class="ac-stat-count">${counts[key] || 0}</div>
+                    <div class="ac-stat-label">${label}</div>
+                </div>`).join('');
+            el('ac_stats').querySelectorAll('.ac-stat').forEach((stat) => {
+                stat.addEventListener('click', () => {
+                    run.filter = stat.dataset.filter;
+                    renderResults();
+                });
+            });
+        }
+
+        function detailRow(rows) {
+            const body = rows.map((row) => `
+                <tr>
+                    <td class="cell">${escapeHtml(row.application_number) || '-'}</td>
+                    <td class="cell ac-hide-xs">${escapeHtml(row.dp_id_client_id) || '-'}</td>
+                    <td class="cell ac-hide-xs">${escapeHtml(row.category) || '-'}</td>
+                    <td class="cell num ac-hide-xs">${escapeHtml(row.shares_applied || 0)}</td>
+                    <td class="cell num">${escapeHtml(row.shares_allotted || 0)}</td>
+                    <td class="cell">${badge(row.status || 'error')}</td>
+                </tr>`).join('');
+            return `<tr class="ac-detail"><td colspan="7">
+                <table>
+                    <thead><tr>
+                        <th>Application No</th><th class="ac-hide-xs">DP ID / Client ID</th><th class="ac-hide-xs">Category</th>
+                        <th class="num ac-hide-xs">Applied</th><th class="num">Allotted</th><th>Status</th>
+                    </tr></thead>
+                    <tbody>${body}</tbody>
+                </table>
+            </td></tr>`;
+        }
+
+        function renderResults() {
+            if (!run) return;
+            const counts = summaryCounts();
+            renderStats(counts);
+
+            const saved = savedMessage();
+            el('ac_saved').innerHTML = saved;
+            el('ac_saved').style.display = saved ? '' : 'none';
+            el('ac_retry').style.display = counts.error ? '' : 'none';
+
+            const query = el('ac_filter_text').value.trim().toUpperCase();
+            const html = [];
+            let index = 0;
+            run.values.forEach((value) => {
+                const result = run.results.get(value);
+                if (!result) return;
+                if (run.filter !== 'all' && result.status !== run.filter) return;
+                const rows = result.rows;
+                const name = (rows.find((r) => r.applicant_name) || {}).applicant_name || '';
+                if (query && !value.toUpperCase().includes(query) && !name.toUpperCase().includes(query)) return;
+
+                index += 1;
+                const found = rows.filter((r) => r.status === 'allotted' || r.status === 'not_allotted');
+                const applied = found.reduce((sum, r) => sum + (Number(r.shares_applied) || 0), 0);
+                const allotted = found.reduce((sum, r) => sum + (Number(r.shares_allotted) || 0), 0);
+                const reason = result.status === 'error' || result.status === 'not_found'
+                    ? (rows.find((r) => r.error_reason) || {}).error_reason || '' : '';
+                const isOpen = openRows.has(value);
+                const expandable = found.length > 0;
+
+                html.push(`<tr class="ac-row ${isOpen ? 'open' : ''}" data-value="${escapeHtml(value)}">
+                    <td>${expandable ? '<i class="fa fa-chevron-right ac-chevron"></i>' : ''}</td>
+                    <td class="ac-hide-xs">${index}</td>
+                    <td><b>${escapeHtml(value)}</b>${name ? `<span class="ac-sub-name">${escapeHtml(name)}</span>` : ''}</td>
+                    <td class="ac-hide-xs">${escapeHtml(name) || '<span class="text-muted">-</span>'}${found.length > 1 ? `<span class="ac-bids">(${found.length} applications)</span>` : ''}</td>
+                    <td class="num ac-hide-sm">${found.length ? applied : '-'}</td>
+                    <td class="num"><b>${found.length ? allotted : '-'}</b></td>
+                    <td>${badge(result.status)}${reason ? `<span class="ac-reason">${escapeHtml(reason)}</span>` : ''}</td>
+                </tr>`);
+                if (isOpen && expandable) html.push(detailRow(found));
+            });
+
+            el('ac_results_body').innerHTML = html.join('') ||
+                `<tr><td colspan="7" class="ac-empty">${run.results.size ? 'Nothing matches this filter' : 'Checking, results will appear here...'}</td></tr>`;
+        }
+
+        // The Search PAN or name box filters the table as you type (renderResults reads its value).
+        el('ac_filter_text').addEventListener('input', renderResults);
+
+        el('ac_results_body').addEventListener('click', (event) => {
+            const row = event.target.closest('tr.ac-row');
+            if (!row || !row.querySelector('.ac-chevron')) return;
+            const value = row.dataset.value;
+            if (openRows.has(value)) openRows.delete(value);
+            else openRows.add(value);
+            renderResults();
+        });
+
+        // ---------- Download in the user's own file layout ----------
+
+        const RESULT_HEADERS = ['Status', 'Applicant Name', 'Application No', 'DP ID / Client ID',
+            'Category', 'Applied', 'Allotted', 'Remark'];
+        const BOOK_TYPES = { xlsx: 'xlsx', xlsm: 'xlsm', xls: 'xls', csv: 'csv' };
+
+        // Values of several applications in one cell, in application order ('' when all are blank)
+        function joinValues(values) {
+            return values.some((v) => v) ? values.join(', ') : '';
+        }
+
+        function distinctValues(values) {
+            return Array.from(new Set(values.filter((v) => v))).join(', ');
+        }
+
+        // The new cells for one row of the user's sheet (a PAN with several applications stays one row)
+        function resultCells(value) {
+            if (!value) return RESULT_HEADERS.map(() => null);
+            const result = run.results.get(value);
+            if (!result) return ['Not Checked', null, null, null, null, null, null, null];
+            const rows = result.rows;
+            const found = rows.filter((row) => row.status === 'allotted' || row.status === 'not_allotted');
+            const cells = [
+                STATUS_LABELS[result.status] || result.status,
+                distinctValues(rows.map((row) => String(row.applicant_name || '').trim())),
+                joinValues(rows.map((row) => String(row.application_number || ''))),
+                joinValues(rows.map((row) => String(row.dp_id_client_id || ''))),
+                joinValues(rows.map((row) => String(row.category || ''))),
+                // Not Found / Failed: no application, so nothing applied or allotted to show (blank, not 0)
+                found.length ? found.reduce((sum, row) => sum + (Number(row.shares_applied) || 0), 0) : null,
+                found.length ? found.reduce((sum, row) => sum + (Number(row.shares_allotted) || 0), 0) : null,
+                distinctValues(rows.map((row) => String(row.error_reason || ''))),
+            ];
+            return cells.map((cell) => (cell === '' ? null : cell));   // blank stays a truly empty cell
+        }
+
+        // Re-reads the uploaded file and adds the result columns after its last used column. Only new
+        // cells are written, so the user's own cells, other sheets, row order and file type stay as they were.
+        function exportUploadedFile(upload) {
+            const wb = XLSX.read(upload.data, excelReadOptions(upload.name));
+            const ws = wb.Sheets[upload.sheetName];
+            const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+            const lookupCol = range.s.c + upload.col;
+            const firstCol = range.e.c + 1;
+            const cellText = (r, c) => {
+                const cell = ws[XLSX.utils.encode_cell({ r: r, c: c })];
+                if (!cell) return '';
+                const text = XLSX.utils.format_cell(cell);
+                return isLongNumber(cell, text) ? String(cell.v) : text;
+            };
+
+            const aoa = [];
+            for (let r = range.s.r; r <= range.e.r; r++) {
+                if (upload.hasHeader && r === range.s.r) {
+                    const existing = new Set();
+                    for (let c = range.s.c; c <= range.e.c; c++) existing.add(normalizeHeader(cellText(r, c)));
+                    aoa.push(RESULT_HEADERS.map((h) => (existing.has(normalizeHeader(h)) ? `Allotment ${h}` : h)));
+                } else {
+                    aoa.push(resultCells(cleanLookupValue(cellText(r, lookupCol), run.searchType)));
+                }
+            }
+            XLSX.utils.sheet_add_aoa(ws, aoa, { origin: { r: range.s.r, c: firstCol } });
+
+            const ext = fileExtension(upload.name);
+            const bookType = BOOK_TYPES[ext] || 'xlsx';
+            const base = upload.name.replace(/\.[^.]+$/, '') || 'Allotment';
+            XLSX.writeFile(wb, `${base}_Allotment.${BOOK_TYPES[ext] ? ext : 'xlsx'}`,
+                { bookType: bookType, bookVBA: bookType === 'xlsm', sheet: upload.sheetName });
+        }
+
+        function downloadName() {
+            const words = run.ipoName.split(/\s+/).filter(Boolean);
+            const prefix = words.slice(0, 2).join('_').replace(/[^A-Za-z0-9_-]/g, '') || 'IPO';
+            return `${prefix}_IPO_Allotment.xlsx`;
+        }
+
+        function writeSheet(aoa) {
+            const ws = XLSX.utils.aoa_to_sheet(aoa, { cellDates: true, dateNF: 'dd-mm-yyyy' });
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'IPO_Allotment');
+            XLSX.writeFile(wb, downloadName());
+        }
+
+        // "My Orders": one row per application of those orders, the order columns first, then the
+        // result of its PAN (a PAN on two applications shows the same result on both rows).
+        const ORDER_HEADERS = ['Group', 'Order Category', 'Investor Type', 'Rate', 'Order Date', 'Order Time',
+            'PAN', 'Client Name'];
+
+        function exportOrders(orders) {
+            const aoa = [ORDER_HEADERS.concat(RESULT_HEADERS)];
+            orders.forEach((order) => {
+                const [y, m, d] = String(order.order_date || '').split('-').map(Number);
+                aoa.push([
+                    order.group || null,
+                    order.category || null,
+                    order.investor_type || null,
+                    order.rate == null ? null : order.rate,
+                    y ? new Date(y, m - 1, d) : null,   // local midnight: SheetJS stores dates in local time
+                    order.order_time || null,
+                    order.pan,
+                    order.client_name || null,
+                ].concat(resultCells(cleanLookupValue(order.pan, 'pan'))));
+            });
+            writeSheet(aoa);
+        }
+
+        // "Type or Paste" (and the fallback): one row per checked value, then its result
+        function exportValueList() {
+            const aoa = [[SEARCH_LABELS[run.searchType]].concat(RESULT_HEADERS)];
+            run.values.forEach((value) => aoa.push([value].concat(resultCells(value))));
+            writeSheet(aoa);
+        }
+
+        function downloadResults() {
+            if (!run || !run.results.size) return;
+            try {
+                if (run.upload) return exportUploadedFile(run.upload);
+                if (run.orders) return exportOrders(run.orders);
+            } catch (error) {
+                alertMessage('Could not build the file in your layout, downloading the plain list instead.', 'error');
+            }
+            exportValueList();
+        }
+
+        el('ac_download').addEventListener('click', downloadResults);
+
+        loadRegistrars();
+        syncSearchTypeOptions();
+    })();
+</script>
+{% endif %}
+{% endblock %}

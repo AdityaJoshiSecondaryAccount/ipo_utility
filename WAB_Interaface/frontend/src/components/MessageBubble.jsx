@@ -1,12 +1,63 @@
-import React from 'react';
-import { Check, CheckCheck, AlertCircle, FileText, Download, Play, Music } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { 
+  Check, CheckCheck, AlertCircle, FileText, Download, Play, Music,
+  ChevronDown, Trash2 
+} from 'lucide-react';
 import { formatMessageTime } from '../utils/dateUtils';
+import { useChat } from '../context/ChatContext';
 
 export const MessageBubble = ({ message, onPreviewMedia }) => {
+  const { deleteMessage } = useChat();
+  const [showMenu, setShowMenu] = useState(false);
+  const menuRef = useRef(null);
+
   const isInbound = message.direction === 'inbound';
   
-  // Patch old URLs from DB if they still use the old /api/ prefix
-  const safeMediaUrl = message.media_url ? message.media_url.replace('/api/media/file/', '/chat-api/file/') : null;
+  // Normalize and sanitize media URLs
+  const getSafeMediaUrl = (url) => {
+    if (!url) return null;
+    let cleaned = url.replace('/api/media/file/', '/chat-api/file/');
+    if (cleaned.includes('/chat-api/file/')) {
+      return '/chat-api/file/' + cleaned.split('/chat-api/file/')[1];
+    }
+    if (cleaned.includes('/chat-api/media/local/')) {
+      return '/chat-api/media/local/' + cleaned.split('/chat-api/media/local/')[1];
+    }
+    return cleaned;
+  };
+
+  const safeMediaUrl = getSafeMediaUrl(message.media_url);
+
+  const getMediaSrc = (url) => {
+    if (!url) return null;
+    // Only external remote URLs (e.g. Meta WhatsApp CDN) need to be proxied
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      return `/chat-api/proxy?url=${encodeURIComponent(url)}`;
+    }
+    return url;
+  };
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        setShowMenu(false);
+      }
+    };
+    if (showMenu) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [showMenu]);
+
+
+  const handleDelete = () => {
+    setShowMenu(false);
+    if (window.confirm('Delete this message?')) {
+      deleteMessage(message.id);
+    }
+  };
 
   const renderStatus = () => {
     if (isInbound) return null;
@@ -24,7 +75,7 @@ export const MessageBubble = ({ message, onPreviewMedia }) => {
           <div>
             {message.media_url && (
               <img 
-                src={safeMediaUrl.startsWith('http') ? `/chat-api/proxy?url=${encodeURIComponent(safeMediaUrl)}` : safeMediaUrl} 
+                src={getMediaSrc(safeMediaUrl)} 
                 alt="Attachment" 
                 className="message-media-img"
                 onClick={() => onPreviewMedia && onPreviewMedia(safeMediaUrl)}
@@ -38,7 +89,7 @@ export const MessageBubble = ({ message, onPreviewMedia }) => {
         return (
           <div>
             <a 
-              href={safeMediaUrl?.startsWith('http') ? `/chat-api/proxy?url=${encodeURIComponent(safeMediaUrl)}` : safeMediaUrl}
+              href={getMediaSrc(safeMediaUrl)}
               target="_blank" 
               rel="noopener noreferrer"
               className="document-card"
@@ -59,7 +110,7 @@ export const MessageBubble = ({ message, onPreviewMedia }) => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 0' }}>
             <Music size={22} color="var(--accent-wa)" />
             <audio controls style={{ height: '32px', maxWidth: '220px' }}>
-              <source src={safeMediaUrl?.startsWith('http') ? `/chat-api/proxy?url=${encodeURIComponent(safeMediaUrl)}` : safeMediaUrl} />
+              <source src={getMediaSrc(safeMediaUrl)} />
               Audio not supported
             </audio>
           </div>
@@ -95,8 +146,28 @@ export const MessageBubble = ({ message, onPreviewMedia }) => {
 
   return (
     <div className={`message-wrapper ${message.direction}`}>
-      <div className="message-bubble">
+      <div className="message-bubble" ref={menuRef}>
+        {/* Chevron Dropdown Trigger Button */}
+        <button 
+          className={`message-menu-btn ${showMenu ? 'active' : ''}`}
+          onClick={() => setShowMenu(!showMenu)}
+          title="Message options"
+        >
+          <ChevronDown size={15} />
+        </button>
+
+        {/* Message Options Menu */}
+        {showMenu && (
+          <div className="message-dropdown-menu">
+            <div className="message-dropdown-item danger" onClick={handleDelete}>
+              <Trash2 size={15} color="#ff5252" />
+              <span style={{ color: '#ff5252' }}>Delete</span>
+            </div>
+          </div>
+        )}
+
         {renderContent()}
+
         <div className="message-meta">
           <span>{formatMessageTime(message.timestamp)}</span>
           {renderStatus()}
@@ -105,3 +176,4 @@ export const MessageBubble = ({ message, onPreviewMedia }) => {
     </div>
   );
 };
+

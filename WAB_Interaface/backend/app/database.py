@@ -5,6 +5,9 @@ from .config import settings
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,
+    # MySQL drops idle connections (wait_timeout); test and recycle pooled ones
+    pool_pre_ping=True,
+    pool_recycle=280,
     connect_args={"check_same_thread": False} if "sqlite" in settings.DATABASE_URL else {}
 )
 

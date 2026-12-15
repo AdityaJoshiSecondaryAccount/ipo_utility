@@ -1086,14 +1086,14 @@
                                         minlength="10"
                                         oninput="validateMobileNo(this);"
                                         placeholder="Enter Group Mobile No">
-                                    <div class="invalid-feedback">
+                                    <div class="invalid-feedback" id="mobileNoError">
                                         Enter 10 Digit Group Mobile Number.
                                     </div>
                                 </div>
                                 <div><br>
                                     <label class="form-label"><b>Email :&nbsp;</b></label>
                                     <input type="email" name='Email' class="form-control" placeholder="Enter Email"
-                                        maxlength="100" pattern="[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$">
+                                        maxlength="100" pattern="[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$">
                                     <div class="invalid-feedback">
                                         Please enter a valid email address.
                                     </div>
@@ -1146,17 +1146,19 @@
                                 // 2. Get the associated feedback div
                                 const feedbackDiv = document.getElementById('mobileNoError');
                         
-                                // 3. Check the length and set custom validity
-                                if (input.value.length !== 10) {
+                                // 3. Check the length and set custom validity (the number is optional: empty is fine)
+                                if (input.value.length !== 0 && input.value.length !== 10) {
                                     input.setCustomValidity("Invalid mobile number length."); // Mark the input as invalid
                                     // Optionally update the feedback message if different from default
-                                    feedbackDiv.textContent = "Please enter exactly 10 digits for the Group Mobile Number.";
+                                    if (feedbackDiv) feedbackDiv.textContent = "Please enter exactly 10 digits for the Group Mobile Number.";
                                 } else {
                                     input.setCustomValidity(""); // Mark the input as valid
                                 }
                         
                                 // 4. Manually trigger Bootstrap's validation styling based on current validity
-                                if (input.checkValidity()) { // checkValidity re-evaluates minlength/maxlength/required etc.
+                                if (input.value === '') {               // nothing typed: no green / red marking
+                                    input.classList.remove('is-invalid', 'is-valid');
+                                } else if (input.checkValidity()) { // checkValidity re-evaluates minlength/maxlength/required etc.
                                     input.classList.remove('is-invalid');
                                     input.classList.add('is-valid');
                                 } else {
@@ -1296,7 +1298,7 @@
                                             </div>
                                             <div class="form-group col-md-6">
                                                 <button type="button" class="btn btn-outline-danger"
-                                                style="width:50%;" onclick="window.location.href='DeleteGroup/{{ i.id }}';">Delete</button>
+                                                style="width:50%;" onclick="ipoPost('DeleteGroup/{{ i.id }}');">Delete</button>
                                             </div>
                                         </div>
 
@@ -1419,22 +1421,13 @@
             {   
                 extend: 'collection',
                 text: 'Download',
-                buttons:[
+                buttons: getUniversalExportButtons(
                     {
-                        extend: 'excel',
-                        text: 'Excel',
                         exportOptions: {
                             columns: [1, 2, 3, 4],
-                        },
-                        customize: function(xlsx) {
-                            var sheet = xlsx.xl.worksheets['sheet1.xml'];
-                    
-                            $('row:first', sheet).remove();
                         }
                     },
                     {
-                        extend: 'pdf',
-                        text: 'PDF',
                         exportOptions: {
                             columns: [0, 1, 2, 3, 4],
                             rows: ':visible',
@@ -1461,25 +1454,16 @@
                             
                             doc.pageSize = 'A4'; 
                             doc.content[1].table.widths = [50, 100, 100, 100, 100];
-                            {% comment %} doc.content[1].table.heights = Array(table.rows({ page: 'current' }).count() + 1).join('*').split(''); {% endcomment %}
 
                             doc.content[1].layout = {
-                                hLineWidth: function(i, node) {
-                                    return 1; 
-                                },
-                                vLineWidth: function(i, node) {
-                                    return 1; 
-                                },
-                                hLineColor: function(i, node) {
-                                    return 'black'; 
-                                },
-                                vLineColor: function(i, node) {
-                                    return 'black'; 
-                                },
+                                hLineWidth: function(i, node) { return 1; },
+                                vLineWidth: function(i, node) { return 1; },
+                                hLineColor: function(i, node) { return 'black'; },
+                                vLineColor: function(i, node) { return 'black'; }
                             };
                         }
                     }
-                ]
+                )
             },                
                 
             ],
@@ -1523,11 +1507,12 @@
                             })
                             .on('keyup', function (e) {
                                 e.stopPropagation();
+                                var cursorPosition = this.selectionStart, selectionEnd = this.selectionEnd;   // keep the caret / selection as it was
     
                                 $(this).trigger('change');
                                 $(this)
                                     .focus()[0]
-                                    .setSelectionRange(cursorPosition, cursorPosition);
+                                    .setSelectionRange(cursorPosition, selectionEnd);
                             });
                     });
                     var lastCell = $('.filters th').eq(
@@ -1664,7 +1649,54 @@
 
 <script>
     $(document).ready(function() {
-        // Initialize DataTables instance
+        // Initialize DataTables instance for global sorting intercept
+        if (!$.fn.dataTable.isDataTable('#example')) {
+            var table = $('#example').DataTable({
+                "paging": false,
+                "info": false,
+                "searching": false,
+                "order": [],
+                "columnDefs": [ { "orderable": false, "targets": 0 } ]
+            });
+        }
+        
+        var sortCol = '{{ sort_col|default:"" }}';
+        var sortDir = '{{ sort_dir|default:"" }}';
+        if (sortCol) {
+            // Temporarily disable the event listener while setting initial sort
+            $('#example').off('order.dt');
+            $('#example').DataTable().order([parseInt(sortCol), sortDir]).draw(false);
+        }
+
+        // Every redraw (e.g. typing in a column filter box) fires order.dt as well. Only a sort that
+        // differs from the one this page was loaded with should reload the page.
+        var loadedOrder = $('#example').DataTable().order();
+        var loadedOrderKey = (loadedOrder && loadedOrder.length) ? loadedOrder[0][0] + ':' + loadedOrder[0][1] : '';
+        $('#example').on('order.dt', function(e, settings, ordArr) {
+            var colIndex = '';
+            var dir = '';
+            
+            if (ordArr && ordArr.length > 0) {
+                var order = ordArr[0];
+                colIndex = order.col.toString();
+                dir = order.dir;
+            }
+            if ((colIndex === '' ? '' : colIndex + ':' + dir) === loadedOrderKey) {
+                return;                     // a redraw, not a new sort
+            }
+            
+            var currentUrlSortCol = $('#sort_col').val();
+            var currentUrlSortDir = $('#sort_dir').val();
+            
+            if (colIndex !== currentUrlSortCol || dir !== currentUrlSortDir) {
+                $('#example tbody').css({'opacity': '0.3', 'pointer-events': 'none'});
+                
+                $('#sort_col').val(colIndex);
+                $('#sort_dir').val(dir);
+                $('#filter_form').submit();
+            }
+        });
+
         // Remove the existing rows selection dropdown and pagination if needed
         $('.slr').remove();
         $('#example_paginate').remove();
@@ -1674,6 +1706,8 @@
             <form method="POST" action="/GroupSetup" id="filter_form"> 
                 {% csrf_token %}
                 <input type="hidden" name="SearchQuery" id="search_input_hidden" value="{{ SearchQuery|default:'' }}">
+                <input type="hidden" name="sort_col" id="sort_col" value="{{ sort_col|default:'' }}">
+                <input type="hidden" name="sort_dir" id="sort_dir" value="{{ sort_dir|default:'' }}">
                 <label class='slr' for="page_size">Show 
                 <select name="Gp_page_size" id="Gp_page_size" onchange="this.form.submit()">
                     <option value="{{Gp_page_size}}" style='display:None;' {% if Gp_page_size|default_if_none:50 == 50 %}selected{% endif %}>{{Gp_page_size}}</option>

@@ -13,6 +13,7 @@ export const Sidebar = () => {
     filterType,
     setFilterType,
     wsConnected,
+    isRefreshing,
     refreshConversations
   } = useChat();
 
@@ -25,7 +26,7 @@ export const Sidebar = () => {
             <MessageSquare size={20} />
           </div>
           <div className="brand-info">
-            <h1>ADwealth Inbox</h1>
+            <h1>IPO Utility Inbox</h1>
             <span>
               <span className={`status-dot ${wsConnected ? '' : 'offline'}`}></span>
               {wsConnected ? 'Live Synchronized' : 'Connecting...'}
@@ -35,12 +36,13 @@ export const Sidebar = () => {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
 
-          <button 
-            className="header-btn" 
+          <button
+            className="header-btn"
             onClick={refreshConversations}
             title="Refresh Conversations"
+            disabled={isRefreshing}
           >
-            <RefreshCw size={17} />
+            <RefreshCw size={17} className={isRefreshing ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>
@@ -58,13 +60,13 @@ export const Sidebar = () => {
         </div>
 
         <div className="filter-tabs">
-          <button 
+          <button
             className={`filter-tab ${filterType === 'all' ? 'active' : ''}`}
             onClick={() => setFilterType('all')}
           >
             All Chats ({allConversationsCount})
           </button>
-          <button 
+          <button
             className={`filter-tab ${filterType === 'unread' ? 'active' : ''}`}
             onClick={() => setFilterType('unread')}
           >

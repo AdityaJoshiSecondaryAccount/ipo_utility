@@ -1,0 +1,53 @@
+About making a business payment method available to business assets and accounts in your business portfolio
+In Meta Business Suite, a payment method that you add to your business portfolio is called a business payment method. A business payment method can be made available to use as a payment option for business assets in the portfolio (at least the ones that use payment methods, such as ad accounts, WhatsApp Business accounts, Business AI accounts and Meta Verified subscriptions, among others).
+
+Make a business payment method available to other assets
+A business portfolio stores your business payment methods so they're available to add to the assets in your portfolio, such as ad accounts. But while a business payment method is available to be added to the assets, it isn't added automatically. You must manually add a business payment method to each asset.
+
+When you add a payment method to a business asset, you'll have the option to save it as a business payment method to use for all of the assets in the portfolio (assuming that you have full access to the portfolio or permission to manage finance (or both).
+
+Note: You, and anyone with full access to the portfolio or permission to manage finance, are responsible for the use of the portfolio's payment methods and associated assets.
+
+Manage a business payment method's availability to other assets
+To manage the availability of the business payment method to other assets in the portfolio, you must have full access to the portfolio or permission to manage finance for the portfolio (or both). Note: Permission to manage finance must be assigned separately, even if you have full access to the portfolio.
+
+You can manage a business payment method's availability in the Payment methods section of Billing and payments. Locate the payment method that you want to manage, click the … icon, then Change availability.
+
+Add a business payment method to an asset
+To add a business payment method to a business asset, you must have full access to the asset or permission to manage its payment or financial information. Learn more about business assets and their task-based permissions.
+
+You can add a business payment method to an asset in the Payment methods tab of Billing and payments or anywhere you have the option to add a payment method to an asset.
+
+Note: If you can't see the business payment method that you want to use, the card may not be available to add.
+
+Learn more
+Add a business payment method in Meta Business Suite
+
+Common support topics
+About advertising restrictions
+Business Help Centre
+
+Troubleshoot a disabled or restricted account
+Business Help Centre
+
+About Meta Business Support Home
+Business Help Centre
+
+Fix a failed payment issue on Meta
+Business Help Centre
+
+
+PermalinkShare
+Was this information helpful?
+
+Yes
+
+No
+
+Feedback
+More in this section:
+
+Basics
+Set Up
+Manage
+Troubleshoot

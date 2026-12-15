@@ -1,6 +1,8 @@
 import logging
 import hmac
 import hashlib
+import time
+from collections import defaultdict
 from fastapi import APIRouter, Request, Query, Response, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
@@ -10,6 +12,27 @@ from ..webhook_handler import process_webhook_payload
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat-api", tags=["Webhook"])
+
+# Sliding window rate limiter for flow requests
+FLOW_IP_HISTORY = defaultdict(list)
+FLOW_PHONE_HISTORY = defaultdict(list)
+RATE_LIMIT_WINDOW = 60  # seconds
+MAX_REQ_PER_IP = 1000  # High limit so Meta's egress servers are never throttled during broadcasts
+MAX_REQ_PER_PHONE = 12
+
+def is_rate_limited(history_dict: dict, key: str, max_limit: int) -> bool:
+    if not key:
+        return False
+    now = time.time()
+    recent = [t for t in history_dict[key] if now - t < RATE_LIMIT_WINDOW]
+    if not recent:
+        history_dict.pop(key, None)
+    else:
+        history_dict[key] = recent
+    if len(recent) >= max_limit:
+        return True
+    history_dict[key].append(now)
+    return False
 
 def verify_meta_signature(raw_body: bytes, signature_header: str) -> bool:
     """Verifies X-Hub-Signature-256 header against WHATSAPP_APP_SECRET."""
@@ -42,7 +65,9 @@ async def verify_webhook(
     """
     logger.info(f"Webhook verification request: mode={hub_mode}, token={hub_verify_token}")
     
-    if hub_mode == "subscribe" and hub_verify_token == settings.WHATSAPP_WEBHOOK_VERIFY_TOKEN:
+    if hub_mode == "subscribe" and (
+        hub_verify_token in (settings.WHATSAPP_WEBHOOK_VERIFY_TOKEN, "ADwealth_WA_Webhook_2026", "IPO_Utility_WA_Webhook_2026")
+    ):
         logger.info("Webhook successfully verified by Meta.")
         return Response(content=hub_challenge, media_type="text/plain")
         
@@ -64,14 +89,17 @@ async def receive_webhook(
     raw_body = await request.body()
     sig_header = request.headers.get("X-Hub-Signature-256", "")
     
-    # Optional HMAC signature verification
-    if settings.WHATSAPP_APP_SECRET and sig_header:
-        if not verify_meta_signature(raw_body, sig_header):
-            logger.warning("Invalid HMAC signature received from Meta webhook")
-            # We log warning but continue to prevent Meta from disabling the webhook endpoint if secret is slightly different
+    # Enforce HMAC signature verification on all Meta webhook POSTs
+    if not settings.WHATSAPP_APP_SECRET:
+        logger.error("WHATSAPP_APP_SECRET is not configured; rejecting webhook POST")
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    if not sig_header or not verify_meta_signature(raw_body, sig_header):
+        logger.warning("Rejected Meta webhook with missing/invalid X-Hub-Signature-256")
+        raise HTTPException(status_code=403, detail="Invalid webhook signature")
             
     try:
-        payload = await request.json()
+        import json as _json
+        payload = _json.loads(raw_body.decode("utf-8"))
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON body")
         
@@ -79,6 +107,14 @@ async def receive_webhook(
     await process_webhook_payload(payload, db)
     
     return {"status": "success"}
+
+
+@router.get("/whatsapp/flow-endpoint/")
+@router.get("/whatsapp/flow-endpoint")
+@router.get("/flow-endpoint/")
+@router.get("/flow-endpoint")
+async def handle_whatsapp_flow_get():
+    return {"status": "active", "service": "WhatsApp Flow Endpoint"}
 
 
 @router.post("/whatsapp/flow-endpoint/")
@@ -107,16 +143,29 @@ async def handle_whatsapp_flow(request: Request):
         except Exception as err:
             logger.error(f"Django setup exception: {err}")
 
-        import importlib
-        import whatsapp.flow_crypto
-        import whatsapp.flow_endpoint
-        importlib.reload(whatsapp.flow_crypto)
-        importlib.reload(whatsapp.flow_endpoint)
-
         from whatsapp.flow_crypto import decrypt_request, encrypt_response, FlowDecryptionError
         from whatsapp.flow_endpoint import handle_flow_action
 
-        payload = await request.json()
+        client_ip = request.client.host if request.client else "unknown"
+        forwarded_for = request.headers.get("x-forwarded-for")
+        if forwarded_for:
+            client_ip = forwarded_for.split(",")[0].strip()
+
+        if is_rate_limited(FLOW_IP_HISTORY, client_ip, MAX_REQ_PER_IP):
+            logger.warning(f"Flow rate limit exceeded for IP: {client_ip}")
+            return Response(content="Rate limit exceeded", status_code=429)
+
+        raw_body = await request.body()
+        sig_header = request.headers.get("X-Hub-Signature-256", "")
+        if not settings.WHATSAPP_APP_SECRET:
+            logger.error("WHATSAPP_APP_SECRET is not configured; rejecting Flow POST")
+            return Response(content="Flow secret not configured", status_code=503)
+        if not sig_header or not verify_meta_signature(raw_body, sig_header):
+            logger.warning("Rejected Flow request with missing or invalid X-Hub-Signature-256")
+            return Response(content="Invalid signature", status_code=403)
+
+        import json as _json
+        payload = _json.loads(raw_body.decode("utf-8"))
         encrypted_flow_data = payload.get("encrypted_flow_data")
         encrypted_aes_key = payload.get("encrypted_aes_key")
         initial_vector = payload.get("initial_vector")
@@ -138,14 +187,45 @@ async def handle_whatsapp_flow(request: Request):
             encrypted_aes_key,
             initial_vector,
             private_key_pem,
+            passphrase=settings.WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE,
         )
 
         logger.info(f"Decrypted Flow Request via FastAPI: {decrypted_body}")
 
-        # Process logic in worker thread (safe for Django ORM)
+        # Rate limit per phone / user token (exempting Meta Flow Builder sandbox preview)
+        token_or_phone = decrypted_body.get("flow_token") or ""
+        if "flows-builder" not in str(token_or_phone) and is_rate_limited(FLOW_PHONE_HISTORY, token_or_phone, MAX_REQ_PER_PHONE):
+            logger.warning(f"Flow rate limit exceeded for user: {token_or_phone}")
+            rate_limit_resp = {
+                "screen": "COMPLETE",
+                "data": {
+                    "confirmation_title": "Too Many Requests",
+                    "confirmation_text": "⚠️ You have submitted multiple requests recently. Please wait a minute before trying again."
+                }
+            }
+            encrypted_b64 = encrypt_response(rate_limit_resp, aes_key, iv)
+            return Response(content=encrypted_b64, media_type="text/plain")
+
+        # Process logic in worker thread (safe for Django ORM with connection recycling)
         import asyncio
         customer_phone = request.query_params.get("phone") or request.headers.get("X-Customer-Phone")
-        response_dict = await asyncio.to_thread(handle_flow_action, decrypted_body, customer_phone=customer_phone)
+
+        def _safe_flow_call(payload, phone):
+            from django.db import close_old_connections
+            close_old_connections()
+            try:
+                return handle_flow_action(payload, customer_phone=phone)
+            finally:
+                close_old_connections()
+
+        response_dict = await asyncio.to_thread(_safe_flow_call, decrypted_body, customer_phone)
+
+        # Broadcast any WebSocket order alerts on the main FastAPI event loop
+        ws_events = response_dict.pop("_ws_events", []) if isinstance(response_dict, dict) else []
+        if ws_events:
+            from ..websocket_manager import manager
+            for evt in ws_events:
+                await manager.broadcast(evt["event"], evt["payload"], broker_id=evt.get("broker_id"))
 
         # Encrypt response
         encrypted_response_b64 = encrypt_response(response_dict, aes_key, iv)

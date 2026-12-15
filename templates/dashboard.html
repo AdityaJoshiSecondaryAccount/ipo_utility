@@ -6,20 +6,20 @@
     * {
         padding: 0;
         margin: 0;
-        {% comment %} font-family: sans-serif; {% endcomment %}
+        /* {% comment %} font-family: sans-serif; {% endcomment %} */
 
     }
     .navbar{
         padding: 0.5rem 0rem !important;
     }
 
-    {% comment %} .container {
+    /* {% comment %} .container {
         width: 100%!important;
         padding-right: 15px!important;
         padding-left: 15px!important;
         margin-right: auto!important;
         margin-left: auto!important;
-    }  {% endcomment %}
+    }  {% endcomment %} */
 
     .h3,
         h3 {
@@ -146,32 +146,10 @@
         width: 15%;
     }
 
-    .footer {
-        position: fixed;
-        left: 0;
-        bottom: 0;
-        width: 100%;
-        background-color: #686868;
-        color: white;
-        text-align: center;
-        padding: 5px 0px;
-        z-index: 999;
-    }
 
-    .button {
-        margin: 0px 10px;
-        color: black;
-        background-color: antiquewhite;
-        width: auto;
-    }   
 
-    .btn-dark.disabled, .btn-dark:disabled {
-        color: #000;
-        background-color: #ffddaf;
-        border-color: #040404;
-    }
 
-    {% comment %} @media (max-width: 767px) { 
+    /* {% comment %} @media (max-width: 767px) { 
         body {
             padding-left: 15px;
             padding-right: 15px;
@@ -241,7 +219,7 @@
             border-bottom: none!important;
             margin: 0px 40px!important;
         }
-    } {% endcomment %}
+    } {% endcomment %} */
 
     @media screen and (min-width: 1300px) and (max-width: 1950px){
         .shc{
@@ -366,24 +344,11 @@
     }
 
     @media screen and (min-width: 576px) and (max-width: 767px) {
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
 
-        {% comment %} .footer body{
+        /* {% comment %} .footer body{
             padding-left: 0px;
             padding-right: 0px;
-        } {% endcomment %}
+        } {% endcomment %} */
 
         .nav-tabs .nav-link {
             padding-right: 0px;
@@ -451,7 +416,7 @@
             margin: 0px -30px;
         }
 
-        {% comment %} .ri{
+        /* {% comment %} .ri{
             margin-left: 68%;
             width: 180%;
         }
@@ -471,7 +436,7 @@
 
         .rcc{
             margin-left: 7%;
-        } {% endcomment %}
+        } {% endcomment %} */
 
         .dn{
             display: none;
@@ -489,19 +454,6 @@
             width: 130%;
         }
 
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
     }
 
     @media screen and (min-width: 423px) and (max-width: 502px) {
@@ -537,19 +489,6 @@
             display: none;
         }
         
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
 
         .cl{
             width: 155%;
@@ -586,19 +525,6 @@
             display: none;
         }
         
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
 
         .cl{
             width: 155%;
@@ -625,6 +551,62 @@
         }
     }
 
+    /* Custom Toggle Switch for Table Average Rates */
+    .custom-switch {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        cursor: pointer;
+        user-select: none;
+        margin-bottom: 0;
+    }
+    .custom-switch input[type="checkbox"] {
+        position: absolute;
+        opacity: 0;
+        width: 100%;
+        height: 100%;
+        top: 0;
+        left: 0;
+        margin: 0;
+        cursor: pointer;
+        z-index: 2;
+    }
+    .custom-switch-track {
+        display: inline-block;
+        position: relative;
+        width: 32px;
+        height: 16px;
+        background-color: #adb5bd;
+        border-radius: 16px;
+        transition: background-color 0.25s ease;
+        vertical-align: middle;
+        cursor: pointer;
+        margin-right: 6px;
+        flex-shrink: 0;
+    }
+    .custom-switch-track::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 12px;
+        height: 12px;
+        background-color: #ffffff;
+        border-radius: 50%;
+        transition: transform 0.25s ease;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+    .custom-switch input[type="checkbox"]:checked + .custom-switch-track {
+        background-color: #007bff;
+    }
+    .custom-switch input[type="checkbox"]:checked + .custom-switch-track::after {
+        transform: translateX(16px);
+    }
+
+    body.hide-table1-avg .tbl1-avg-disp,
+    body.hide-table2-avg .tbl2-avg-disp {
+        display: none !important;
+    }
 </style>
 {% endblock %}
 
@@ -690,8 +672,8 @@
                     <div class="col-xl-2 col-lg-2 col-md-2 col-sm-2 col-6"> 
                     <input type="text" name="ExpecetdRetailApplication" class="form-control ri" onfocus="this.select()"
                         maxlength="50" {% if ExpecetdRetailApplication == '' %} value="2500000" {% else %}
-                        value="{{ ExpecetdRetailApplication }}" {% endif %}
-                        onfocus="this.select()" maxlength="50"onkeypress="return event.charCode >= 48 && event.charCode <= 57"
+                        value="{{ ExpecetdRetailApplication }}" {% endif %}  
+                        onfocus="this.select()" maxlength="50"
                         oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..?)\../g, '$1');" / >
                     </div>   
 
@@ -701,8 +683,8 @@
                     <div  class="col-xl-2 col-lg-2 col-md-2 col-sm-2 col-6">  
                         <input type="text" name="ExpecetdSHNIApplication" class="form-control ric" onfocus="this.select()"
                         maxlength="50" {% if ExpecetdSHNIApplication is none %} value="150000" {% else %}
-                        value="{{ ExpecetdSHNIApplication }}" {% endif %}
-                        onfocus="this.select()" maxlength="50"onkeypress="return event.charCode >= 48 && event.charCode <= 57"
+                        value="{{ ExpecetdSHNIApplication }}" {% endif %}  
+                        onfocus="this.select()" maxlength="50"
                         oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..?)\../g, '$1');" / >
                     </div>
 
@@ -712,8 +694,8 @@
                     <div class="col-xl-2 col-lg-2 col-md-2 col-sm-2 col-6">    
                         <input type="text" name="ExpecetdBHNIApplication" class="form-control ric" onfocus="this.select()"
                         maxlength="50" {% if ExpecetdBHNIApplication is none %} value="50000" {% else %}
-                        value="{{ ExpecetdBHNIApplication }}" {% endif %}
-                        onfocus="this.select()" maxlength="50"onkeypress="return event.charCode >= 48 && event.charCode <= 57"
+                        value="{{ ExpecetdBHNIApplication }}" {% endif %}  
+                        onfocus="this.select()" maxlength="50"
                         oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..?)\../g, '$1');" / >
                     </div>
                 </div>
@@ -726,7 +708,7 @@
                         <input type="text" name="ExpecetdRetailApplication" class="form-control cl" onfocus="this.select()"
                                     maxlength="50" {% if ExpecetdRetailApplication == '' %} value="2500000" {% else %}
                                     value="{{ ExpecetdRetailApplication }}" {% endif %}  autofocus="autofocus"
-                                    onfocus="this.select()" maxlength="50"onkeypress="return event.charCode >= 48 && event.charCode <= 57" 
+                                    onfocus="this.select()" maxlength="50" 
                                     oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..?)\../g, '$1');" / >
                     </div>
                 <div class="col-1 sm"></div>
@@ -735,7 +717,7 @@
                         <input type="text" name="ExpecetdSHNIApplication" class="form-control cl" onfocus="this.select()"
                                     maxlength="50" {% if ExpecetdSHNIApplication is none %} value="2500000" {% else %}
                                     value="{{ ExpecetdSHNIApplication }}" {% endif %}  autofocus="autofocus"
-                                    onfocus="this.select()" maxlength="50"onkeypress="return event.charCode >= 48 && event.charCode <= 57" 
+                                    onfocus="this.select()" maxlength="50" 
                                     oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..?)\../g, '$1');" / >
                     </div>
                 
@@ -745,7 +727,7 @@
                         <input type="text" name="ExpecetdBHNIApplication" class="form-control cl" onfocus="this.select()"
                                 maxlength="50" {% if ExpecetdBHNIApplication is none %} value="2500000" {% else %}
                                 value="{{ ExpecetdBHNIApplication }}" {% endif %}  autofocus="autofocus"
-                                onfocus="this.select()" maxlength="50"onkeypress="return event.charCode >= 48 && event.charCode <= 57" 
+                                onfocus="this.select()" maxlength="50" 
                                 oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..?)\../g, '$1');" / >
                     </div>
                 </div> {% endcomment %}
@@ -787,7 +769,7 @@
         <table id="bootstrapdatatable" class="table table-hover table-bordered" style="text-align: center;">
             <thead>
                 <tr>
-                    <th scope="col" >Investor Type</th>
+                    <th scope="col" style="width: 14%;">Investor Type</th>
                     <th scope="col" >Application For One Time</th>
                     <th scope="col">Avg Share Per Application</th>
                     <th scope="col" >IPO Subscription</th>
@@ -800,16 +782,16 @@
                     <th>
                         RETAIL
                     </th>
-                    <td>
+                    <td style="cursor: help;" title="{{ retail.ApplicationFor1TimeTip }}">
                         {{retail.ApplicationFor1Time|floatformat:0}}
                     </td>
-                    <td>
+                    <td style="cursor: help;" title="{{ retail.AvgShareTip }}">
                         {{retail.AvgShare|floatformat:1}}
                     </td>
-                    <td>
+                    <td style="cursor: help;" title="{{ retail.NumberOfTimeIPOTip }}">
                         {{retail.NumberOfTimeIPO|floatformat:1}}
                     </td>
-                    <td rowspan="3">
+                    <td rowspan="3" style="cursor: help;" title="IPO Price Per Share = IPO Price Of This IPO&#10;= {{IpoPricePerShare}}">
                         {{IpoPricePerShare|floatformat:1}}
                     </td>
                 </tr>
@@ -818,13 +800,13 @@
                     <th>
                         SHNI
                     </th>
-                    <td>
+                    <td style="cursor: help;" title="{{ shni.ApplicationFor1TimeTip }}">
                         {{shni.ApplicationFor1Time|floatformat:0}}
                     </td>
-                    <td>
+                    <td style="cursor: help;" title="{{ shni.AvgShareTip }}">
                         {{shni.AvgShare|floatformat:1}}
                     </td>
-                    <td>
+                    <td style="cursor: help;" title="{{ shni.NumberOfTimeIPOTip }}">
                         {{shni.NumberOfTimeIPO|floatformat:1}}
                     </td>
                     <!-- <td>
@@ -836,13 +818,13 @@
                     <th>
                         BHNI
                     </th>
-                    <td >
+                    <td style="cursor: help;" title="{{ bhni.ApplicationFor1TimeTip }}">
                         {{bhni.ApplicationFor1Time|floatformat:0}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ bhni.AvgShareTip }}">
                         {{bhni.AvgShare|floatformat:1}}
                     </td>
-                    <td>
+                    <td style="cursor: help;" title="{{ bhni.NumberOfTimeIPOTip }}">
                         {{bhni.NumberOfTimeIPO|floatformat:1}}
                     </td>
                     <!-- <td>
@@ -880,22 +862,22 @@
                     <th style="width: 14%;">
                         Kostak Rate
                     </th>
-                    <td >
+                    <td style="cursor: help;" title="{{ retail.BaseKostakRateTip }}">
                         {{retail.BaseKostakRate|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ retail.BaseKostakRateMarginTip }}">
                         {{retail.kostakRateForCustomer|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ shni.BaseKostakRateTip }}">
                         {{shni.BaseKostakRate|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ shni.BaseKostakRateMarginTip }}">
                         {{shni.kostakRateForCustomer|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ bhni.BaseKostakRateTip }}">
                         {{bhni.BaseKostakRate|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ bhni.BaseKostakRateMarginTip }}">
                         {{bhni.kostakRateForCustomer|floatformat:2}}
                     </td>
                 </tr>
@@ -903,22 +885,22 @@
                     <th style="width: 14%;">
                         Subject Rate
                     </th>
-                    <td >
+                    <td style="cursor: help;" title="{{ retail.BaseSubjectToRateTip }}">
                         {{retail.BaseSubjectToRate|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ retail.BaseSubjectToRateMarginTip }}">
                         {{retail.SubjectToRateForCustomer|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ shni.BaseSubjectToRateTip }}">
                         {{shni.BaseSubjectToRate|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ shni.BaseSubjectToRateMarginTip }}">
                         {{shni.SubjectToRateForCustomer|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ bhni.BaseSubjectToRateTip }}">
                         {{bhni.BaseSubjectToRate|floatformat:2}}
                     </td>
-                    <td >
+                    <td style="cursor: help;" title="{{ bhni.BaseSubjectToRateMarginTip }}">
                         {{bhni.SubjectToRateForCustomer|floatformat:2}}
                     </td>
                 </tr>
@@ -931,9 +913,15 @@
         <table id="bootstrapdatatable" class="table table-hover table-bordered" style="text-align: center;">
             <thead>
                 <tr>
-                    <th scope="col"></th>
+                    <th scope="col" style="vertical-align: middle; padding: 4px 6px;">
+                        <div style="display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 28px;"><span style="font-weight: 700; font-size: 12px; color: #343a40; line-height: 1;">Application</span><label title="Show or hide average rate (@ [avg])" class="custom-switch mb-0" style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; margin: 0;">
+                            <input type="checkbox" class="toggleTable1AvgSwitch" checked>
+                            <span class="custom-switch-track"></span>
+                            <span style="font-weight: 600; font-size: 11px; color: #495057;">Avg</span>
+                        </label></div>
+                    </th>
                     <th colspan="3">Kostak</th>
-                    <th colspan="3">Subject To</th>
+                    <th colspan="3">Subject To <span style="display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-weight: normal; font-size: 13px; white-space: nowrap;"> <span style="color: #495057;">Avg. by</span> <select class="subjectToAvgSelect" onchange="changeSubjectToAvgMode(this.value, this)" aria-label="Subject To average by" style="border: 1px solid #ced4da; background: white; padding: 1px 6px; font-size: 12px; border-radius: 4px; cursor: pointer;"> <option value="application">application</option> <option value="premium">premium</option> </select> </span></th>
                     <th>Premium</th>
                 </tr>
             </thead>
@@ -953,37 +941,37 @@
             
                 <tr>
                     <th scope="row" style="width: 14%;">BUY Count</th>
-                    <td>{{count.KostakRETAILBUYCount|floatformat:0}}</td>
-                    <td>{{count.KostakSHNIBUYCount|floatformat:0}}</td>
-                    <td>{{count.KostakBHNIBUYCount|floatformat:0}}</td>
-                    <td>{{count.SubjectToRETAILBUYCount|floatformat:0}}</td>
-                    <td>{{count.SubjectToSHNIBUYCount|floatformat:0}}</td>
-                    <td>{{count.SubjectToBHNIBUYCount|floatformat:0}}</td>
-                    <td>{{count.PremiumBUYCount|floatformat:0}}</td>
+                    <td>{{count.KostakRETAILBUYCount|floatformat:0}}{% if avg.KostakRETAILBUYAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakRETAILBUYAvgTip }}"> @ {{avg.KostakRETAILBUYAvg}}</span>{% endif %}</td>
+                    <td>{{count.KostakSHNIBUYCount|floatformat:0}}{% if avg.KostakSHNIBUYAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakSHNIBUYAvgTip }}"> @ {{avg.KostakSHNIBUYAvg}}</span>{% endif %}</td>
+                    <td>{{count.KostakBHNIBUYCount|floatformat:0}}{% if avg.KostakBHNIBUYAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakBHNIBUYAvgTip }}"> @ {{avg.KostakBHNIBUYAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToRETAILBUYCount|floatformat:0}}{% if avg.SubjectToRETAILBUYAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToRETAILBUYAvgTip }}" data-avg-app="{{ avg.SubjectToRETAILBUYAvg }}" data-avg-prem="{{ avg.SubjectToRETAILBUYAvgPrem }}" data-tip-app="{{ avg.SubjectToRETAILBUYAvgTip }}" data-tip-prem="{{ avg.SubjectToRETAILBUYAvgPremTip }}"> @ {{avg.SubjectToRETAILBUYAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToSHNIBUYCount|floatformat:0}}{% if avg.SubjectToSHNIBUYAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToSHNIBUYAvgTip }}" data-avg-app="{{ avg.SubjectToSHNIBUYAvg }}" data-avg-prem="{{ avg.SubjectToSHNIBUYAvgPrem }}" data-tip-app="{{ avg.SubjectToSHNIBUYAvgTip }}" data-tip-prem="{{ avg.SubjectToSHNIBUYAvgPremTip }}"> @ {{avg.SubjectToSHNIBUYAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToBHNIBUYCount|floatformat:0}}{% if avg.SubjectToBHNIBUYAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToBHNIBUYAvgTip }}" data-avg-app="{{ avg.SubjectToBHNIBUYAvg }}" data-avg-prem="{{ avg.SubjectToBHNIBUYAvgPrem }}" data-tip-app="{{ avg.SubjectToBHNIBUYAvgTip }}" data-tip-prem="{{ avg.SubjectToBHNIBUYAvgPremTip }}"> @ {{avg.SubjectToBHNIBUYAvg}}</span>{% endif %}</td>
+                    <td>{{count.PremiumBUYCount|floatformat:0}}{% if avg.PremiumBUYAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.PremiumBUYAvgTip }}"> @ {{avg.PremiumBUYAvg}}</span>{% endif %}</td>
                 </tr>
 
                 <tr>
                     <th scope="row">SELL Count</th>
-                    <td>{{count.KostakRETAILSELLCount|floatformat:0}}</td>
-                    <td>{{count.KostakSHNISELLCount|floatformat:0}}</td>
-                    <td>{{count.KostakBHNISELLCount|floatformat:0}}</td>
-                    <td>{{count.SubjectToRETAILSELLCount|floatformat:0}}</td>
-                    <td>{{count.SubjectToSHNISELLCount|floatformat:0}}</td>
-                    <td>{{count.SubjectToBHNISELLCount|floatformat:0}}</td>
-                    <td>{{count.PremiumSELLCount|floatformat:0}}</td>
+                    <td>{{count.KostakRETAILSELLCount|floatformat:0}}{% if avg.KostakRETAILSELLAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakRETAILSELLAvgTip }}"> @ {{avg.KostakRETAILSELLAvg}}</span>{% endif %}</td>
+                    <td>{{count.KostakSHNISELLCount|floatformat:0}}{% if avg.KostakSHNISELLAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakSHNISELLAvgTip }}"> @ {{avg.KostakSHNISELLAvg}}</span>{% endif %}</td>
+                    <td>{{count.KostakBHNISELLCount|floatformat:0}}{% if avg.KostakBHNISELLAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakBHNISELLAvgTip }}"> @ {{avg.KostakBHNISELLAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToRETAILSELLCount|floatformat:0}}{% if avg.SubjectToRETAILSELLAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToRETAILSELLAvgTip }}" data-avg-app="{{ avg.SubjectToRETAILSELLAvg }}" data-avg-prem="{{ avg.SubjectToRETAILSELLAvgPrem }}" data-tip-app="{{ avg.SubjectToRETAILSELLAvgTip }}" data-tip-prem="{{ avg.SubjectToRETAILSELLAvgPremTip }}"> @ {{avg.SubjectToRETAILSELLAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToSHNISELLCount|floatformat:0}}{% if avg.SubjectToSHNISELLAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToSHNISELLAvgTip }}" data-avg-app="{{ avg.SubjectToSHNISELLAvg }}" data-avg-prem="{{ avg.SubjectToSHNISELLAvgPrem }}" data-tip-app="{{ avg.SubjectToSHNISELLAvgTip }}" data-tip-prem="{{ avg.SubjectToSHNISELLAvgPremTip }}"> @ {{avg.SubjectToSHNISELLAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToBHNISELLCount|floatformat:0}}{% if avg.SubjectToBHNISELLAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToBHNISELLAvgTip }}" data-avg-app="{{ avg.SubjectToBHNISELLAvg }}" data-avg-prem="{{ avg.SubjectToBHNISELLAvgPrem }}" data-tip-app="{{ avg.SubjectToBHNISELLAvgTip }}" data-tip-prem="{{ avg.SubjectToBHNISELLAvgPremTip }}"> @ {{avg.SubjectToBHNISELLAvg}}</span>{% endif %}</td>
+                    <td>{{count.PremiumSELLCount|floatformat:0}}{% if avg.PremiumSELLAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.PremiumSELLAvgTip }}"> @ {{avg.PremiumSELLAvg}}</span>{% endif %}</td>
                 </tr>
             </tbody>
 
             <tfoot >
                 <tr>
                     <th scope="row">NET Count</th>
-                    <td>{{count.KostakRETAILNet|floatformat:0}}</td>
-                    <td>{{count.KostakSHNINet|floatformat:0}}</td>
-                    <td>{{count.KostakBHNINet|floatformat:0}}</td>
-                    <td>{{count.SubjectToRETAILNet|floatformat:0}}</td>
-                    <td>{{count.SubjectToSHNINet|floatformat:0}}</td>
-                    <td>{{count.SubjectToBHNINet|floatformat:0}}</td>
-                    <td>{{count.PremiumNet|floatformat:0}}</td>
+                    <td>{{count.KostakRETAILNet|floatformat:0}}{% if avg.KostakRETAILNetAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakRETAILNetAvgTip }}"> @ {{avg.KostakRETAILNetAvg}}</span>{% endif %}</td>
+                    <td>{{count.KostakSHNINet|floatformat:0}}{% if avg.KostakSHNINetAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakSHNINetAvgTip }}"> @ {{avg.KostakSHNINetAvg}}</span>{% endif %}</td>
+                    <td>{{count.KostakBHNINet|floatformat:0}}{% if avg.KostakBHNINetAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.KostakBHNINetAvgTip }}"> @ {{avg.KostakBHNINetAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToRETAILNet|floatformat:0}}{% if avg.SubjectToRETAILNetAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToRETAILNetAvgTip }}" data-avg-app="{{ avg.SubjectToRETAILNetAvg }}" data-avg-prem="{{ avg.SubjectToRETAILNetAvgPrem }}" data-tip-app="{{ avg.SubjectToRETAILNetAvgTip }}" data-tip-prem="{{ avg.SubjectToRETAILNetAvgPremTip }}"> @ {{avg.SubjectToRETAILNetAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToSHNINet|floatformat:0}}{% if avg.SubjectToSHNINetAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToSHNINetAvgTip }}" data-avg-app="{{ avg.SubjectToSHNINetAvg }}" data-avg-prem="{{ avg.SubjectToSHNINetAvgPrem }}" data-tip-app="{{ avg.SubjectToSHNINetAvgTip }}" data-tip-prem="{{ avg.SubjectToSHNINetAvgPremTip }}"> @ {{avg.SubjectToSHNINetAvg}}</span>{% endif %}</td>
+                    <td>{{count.SubjectToBHNINet|floatformat:0}}{% if avg.SubjectToBHNINetAvg %}<span class="tbl1-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.SubjectToBHNINetAvgTip }}" data-avg-app="{{ avg.SubjectToBHNINetAvg }}" data-avg-prem="{{ avg.SubjectToBHNINetAvgPrem }}" data-tip-app="{{ avg.SubjectToBHNINetAvgTip }}" data-tip-prem="{{ avg.SubjectToBHNINetAvgPremTip }}"> @ {{avg.SubjectToBHNINetAvg}}</span>{% endif %}</td>
+                    <td>{{count.PremiumNet|floatformat:0}}{% if avg.PremiumNetAvg %}<span class="tbl1-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ avg.PremiumNetAvgTip }}"> @ {{avg.PremiumNetAvg}}</span>{% endif %}</td>
                 </tr>
             </tfoot>
 
@@ -995,9 +983,15 @@
         <table id="bootstrapdatatable" class="table table-hover table-bordered" style="text-align: center;">
             <thead>
                 <tr>
-                    <th scope="col"></th>
+                    <th scope="col" style="vertical-align: middle; padding: 4px 6px;">
+                        <div style="display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 28px;"><span style="font-weight: 700; font-size: 12px; color: #343a40; line-height: 1;">Share</span><label title="Show or hide average rate (@ [avg])" class="custom-switch mb-0" style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; margin: 0;">
+                            <input type="checkbox" class="toggleTable2AvgSwitch" checked>
+                            <span class="custom-switch-track"></span>
+                            <span style="font-weight: 600; font-size: 11px; color: #495057;">Avg</span>
+                        </label></div>
+                    </th>
                     <th colspan="3">Kostak</th>
-                    <th colspan="3">Subject To</th>
+                    <th colspan="3">Subject To <span style="display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-weight: normal; font-size: 13px; white-space: nowrap;"> <span style="color: #495057;">Avg. by</span> <select class="subjectToAvgSelect" onchange="changeSubjectToAvgMode(this.value, this)" aria-label="Subject To average by" style="border: 1px solid #ced4da; background: white; padding: 1px 6px; font-size: 12px; border-radius: 4px; cursor: pointer;"> <option value="application">application</option> <option value="premium">premium</option> </select> </span></th>
                     <th>Premium</th>
                 </tr>
             </thead>
@@ -1016,35 +1010,35 @@
             
                 <tr>
                     <th scope="row" style="width: 14%;">Share Purchase Qty</th>
-                    <td>{{shares.KostakRETAILBUYShares|floatformat:0}}</td>
-                    <td>{{shares.KostakSHNIBUYShares|floatformat:0}}</td>
-                    <td>{{shares.KostakBHNIBUYShares|floatformat:0}}</td>
-                    <td>{{shares.SubjectToRETAILBUYShares|floatformat:0}}</td>
-                    <td>{{shares.SubjectToSHNIBUYShares|floatformat:0}}</td>
-                    <td>{{shares.SubjectToBHNIBUYShares|floatformat:0}}</td>
-                    <td>{{count.PremiumBUYCount|floatformat:0}}</td>
+                    <td>{{shares.KostakRETAILBUYShares|floatformat:0}}{% if share_avg.KostakRETAILBUYAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakRETAILBUYAvgTip }}"> @ {{share_avg.KostakRETAILBUYAvg}}</span>{% endif %}</td>
+                    <td>{{shares.KostakSHNIBUYShares|floatformat:0}}{% if share_avg.KostakSHNIBUYAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakSHNIBUYAvgTip }}"> @ {{share_avg.KostakSHNIBUYAvg}}</span>{% endif %}</td>
+                    <td>{{shares.KostakBHNIBUYShares|floatformat:0}}{% if share_avg.KostakBHNIBUYAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakBHNIBUYAvgTip }}"> @ {{share_avg.KostakBHNIBUYAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToRETAILBUYShares|floatformat:0}}{% if share_avg.SubjectToRETAILBUYAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToRETAILBUYAvgTip }}" data-avg-app="{{ share_avg.SubjectToRETAILBUYAvg }}" data-avg-prem="{{ share_avg.SubjectToRETAILBUYAvgPrem }}" data-tip-app="{{ share_avg.SubjectToRETAILBUYAvgTip }}" data-tip-prem="{{ share_avg.SubjectToRETAILBUYAvgPremTip }}"> @ {{share_avg.SubjectToRETAILBUYAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToSHNIBUYShares|floatformat:0}}{% if share_avg.SubjectToSHNIBUYAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToSHNIBUYAvgTip }}" data-avg-app="{{ share_avg.SubjectToSHNIBUYAvg }}" data-avg-prem="{{ share_avg.SubjectToSHNIBUYAvgPrem }}" data-tip-app="{{ share_avg.SubjectToSHNIBUYAvgTip }}" data-tip-prem="{{ share_avg.SubjectToSHNIBUYAvgPremTip }}"> @ {{share_avg.SubjectToSHNIBUYAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToBHNIBUYShares|floatformat:0}}{% if share_avg.SubjectToBHNIBUYAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToBHNIBUYAvgTip }}" data-avg-app="{{ share_avg.SubjectToBHNIBUYAvg }}" data-avg-prem="{{ share_avg.SubjectToBHNIBUYAvgPrem }}" data-tip-app="{{ share_avg.SubjectToBHNIBUYAvgTip }}" data-tip-prem="{{ share_avg.SubjectToBHNIBUYAvgPremTip }}"> @ {{share_avg.SubjectToBHNIBUYAvg}}</span>{% endif %}</td>
+                    <td>{{count.PremiumBUYCount|floatformat:0}}{% if share_avg.PremiumBUYAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.PremiumBUYAvgTip }}"> @ {{share_avg.PremiumBUYAvg}}</span>{% endif %}</td>
                 </tr>
 
                 <tr>
                     <th scope="row" style="width: 14%;">Share Sell Qty</th>
-                    <td>{{shares.KostakRETAILSELLShares|floatformat:0}}</td>
-                    <td>{{shares.KostakSHNISELLShares|floatformat:0}}</td>
-                    <td>{{shares.KostakBHNISELLShares|floatformat:0}}</td>
-                    <td>{{shares.SubjectToRETAILSELLShares|floatformat:0}}</td>
-                    <td>{{shares.SubjectToSHNISELLShares|floatformat:0}}</td>
-                    <td>{{shares.SubjectToBHNISELLShares|floatformat:0}}</td>
-                    <td>{{count.PremiumSELLCount|floatformat:0}}</td>
+                    <td>{{shares.KostakRETAILSELLShares|floatformat:0}}{% if share_avg.KostakRETAILSELLAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakRETAILSELLAvgTip }}"> @ {{share_avg.KostakRETAILSELLAvg}}</span>{% endif %}</td>
+                    <td>{{shares.KostakSHNISELLShares|floatformat:0}}{% if share_avg.KostakSHNISELLAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakSHNISELLAvgTip }}"> @ {{share_avg.KostakSHNISELLAvg}}</span>{% endif %}</td>
+                    <td>{{shares.KostakBHNISELLShares|floatformat:0}}{% if share_avg.KostakBHNISELLAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakBHNISELLAvgTip }}"> @ {{share_avg.KostakBHNISELLAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToRETAILSELLShares|floatformat:0}}{% if share_avg.SubjectToRETAILSELLAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToRETAILSELLAvgTip }}" data-avg-app="{{ share_avg.SubjectToRETAILSELLAvg }}" data-avg-prem="{{ share_avg.SubjectToRETAILSELLAvgPrem }}" data-tip-app="{{ share_avg.SubjectToRETAILSELLAvgTip }}" data-tip-prem="{{ share_avg.SubjectToRETAILSELLAvgPremTip }}"> @ {{share_avg.SubjectToRETAILSELLAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToSHNISELLShares|floatformat:0}}{% if share_avg.SubjectToSHNISELLAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToSHNISELLAvgTip }}" data-avg-app="{{ share_avg.SubjectToSHNISELLAvg }}" data-avg-prem="{{ share_avg.SubjectToSHNISELLAvgPrem }}" data-tip-app="{{ share_avg.SubjectToSHNISELLAvgTip }}" data-tip-prem="{{ share_avg.SubjectToSHNISELLAvgPremTip }}"> @ {{share_avg.SubjectToSHNISELLAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToBHNISELLShares|floatformat:0}}{% if share_avg.SubjectToBHNISELLAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToBHNISELLAvgTip }}" data-avg-app="{{ share_avg.SubjectToBHNISELLAvg }}" data-avg-prem="{{ share_avg.SubjectToBHNISELLAvgPrem }}" data-tip-app="{{ share_avg.SubjectToBHNISELLAvgTip }}" data-tip-prem="{{ share_avg.SubjectToBHNISELLAvgPremTip }}"> @ {{share_avg.SubjectToBHNISELLAvg}}</span>{% endif %}</td>
+                    <td>{{count.PremiumSELLCount|floatformat:0}}{% if share_avg.PremiumSELLAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.PremiumSELLAvgTip }}"> @ {{share_avg.PremiumSELLAvg}}</span>{% endif %}</td>
                 </tr>
             
                 <tr>
                     <th scope="row" style="width: 14%;">NET Qty</th>
-                    <td>{{shares.KostakRETAILNet|floatformat:0}}</td>
-                    <td>{{shares.KostakSHNINet|floatformat:0}}</td>
-                    <td>{{shares.KostakBHNINet|floatformat:0}}</td>
-                    <td>{{shares.SubjectToRETAILNet|floatformat:0}}</td>
-                    <td>{{shares.SubjectToSHNINet|floatformat:0}}</td>
-                    <td>{{shares.SubjectToBHNINet|floatformat:0}}</td>
-                    <td>{{count.PremiumDiff|floatformat:0}}</td>
+                    <td>{{shares.KostakRETAILNet|floatformat:0}}{% if share_avg.KostakRETAILNetAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakRETAILNetAvgTip }}"> @ {{share_avg.KostakRETAILNetAvg}}</span>{% endif %}</td>
+                    <td>{{shares.KostakSHNINet|floatformat:0}}{% if share_avg.KostakSHNINetAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakSHNINetAvgTip }}"> @ {{share_avg.KostakSHNINetAvg}}</span>{% endif %}</td>
+                    <td>{{shares.KostakBHNINet|floatformat:0}}{% if share_avg.KostakBHNINetAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.KostakBHNINetAvgTip }}"> @ {{share_avg.KostakBHNINetAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToRETAILNet|floatformat:0}}{% if share_avg.SubjectToRETAILNetAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToRETAILNetAvgTip }}" data-avg-app="{{ share_avg.SubjectToRETAILNetAvg }}" data-avg-prem="{{ share_avg.SubjectToRETAILNetAvgPrem }}" data-tip-app="{{ share_avg.SubjectToRETAILNetAvgTip }}" data-tip-prem="{{ share_avg.SubjectToRETAILNetAvgPremTip }}"> @ {{share_avg.SubjectToRETAILNetAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToSHNINet|floatformat:0}}{% if share_avg.SubjectToSHNINetAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToSHNINetAvgTip }}" data-avg-app="{{ share_avg.SubjectToSHNINetAvg }}" data-avg-prem="{{ share_avg.SubjectToSHNINetAvgPrem }}" data-tip-app="{{ share_avg.SubjectToSHNINetAvgTip }}" data-tip-prem="{{ share_avg.SubjectToSHNINetAvgPremTip }}"> @ {{share_avg.SubjectToSHNINetAvg}}</span>{% endif %}</td>
+                    <td>{{shares.SubjectToBHNINet|floatformat:0}}{% if share_avg.SubjectToBHNINetAvg %}<span class="tbl2-avg-disp subjectto-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.SubjectToBHNINetAvgTip }}" data-avg-app="{{ share_avg.SubjectToBHNINetAvg }}" data-avg-prem="{{ share_avg.SubjectToBHNINetAvgPrem }}" data-tip-app="{{ share_avg.SubjectToBHNINetAvgTip }}" data-tip-prem="{{ share_avg.SubjectToBHNINetAvgPremTip }}"> @ {{share_avg.SubjectToBHNINetAvg}}</span>{% endif %}</td>
+                    <td>{{count.PremiumDiff|floatformat:0}}{% if share_avg.PremiumNetAvg %}<span class="tbl2-avg-disp" style="font-weight: 600; color: #495057; font-size: 12px; cursor: help;" title="{{ share_avg.PremiumNetAvgTip }}"> @ {{share_avg.PremiumNetAvg}}</span>{% endif %}</td>
                 </tr>
             </tbody>
 
@@ -1153,19 +1147,79 @@
 
 
 
-        <div class="table-responsive text-nowrap">
-        <table id="bootstrapdatatable" class="table table-hover table-bordered">
+        <style>
+    /* "Difference Qty To Hedge" table: on tablets and phones each row becomes a card (the four columns no longer fit side by side) */
+    @media (max-width: 991.98px) {
+        #hedgeSummaryTable { table-layout: auto !important; }
+        #hedgeSummaryTable colgroup { display: none; }
+        #hedgeSummaryTable, #hedgeSummaryTable tbody { display: block; width: 100% !important; }
+        #hedgeSummaryTable tr { display: block; border: 1px solid #343a40; border-radius: 8px; margin-bottom: 12px; overflow: hidden; background: #fff; }
+        #hedgeSummaryTable tr#hedgeExclOptionsRow { background: #f8f9fa; }
+        #hedgeSummaryTable th, #hedgeSummaryTable td {
+            display: block; width: 100% !important; white-space: normal !important; text-align: center; border: 0;
+            border-bottom: 1px solid #dee2e6; padding: 8px 10px; overflow-wrap: anywhere;
+        }
+        #hedgeSummaryTable th { background: #f1f3f5; text-align: left; font-weight: 700; }
+        #hedgeSummaryTable tr > :last-child { border-bottom: 0; }
+    }
+</style>
+<div class="table-responsive text-nowrap">
+        <table id="hedgeSummaryTable" class="table table-hover table-bordered" style="table-layout: fixed; width: 100%;">
+            <colgroup>
+                <col style="width: 14%;">
+                <col style="width: 24%;">
+                <col style="width: 24%;">
+                <col style="width: 38%;">
+            </colgroup>
             <thead>
             </thead>
             <tbody>
                 <tr>
-                    <th class="tablelinel">
-                        Difference Qty (To Hedge)
+                    <th class="tablelinel" style="width: 14%; white-space: normal; vertical-align: middle;">
+                        Difference Qty To Hedge (With Option)
                     </th>
-                    <td class="tablecenter">
-                        {{shares.Diff_Qty|floatformat:0}}
+                    <td class="tablecenter" style="vertical-align: middle;">
+                        <span>
+                            <span style="cursor: help;" title="{{ shares.Diff_Qty_Tip }}">{{shares.Diff_Qty|floatformat:0}}</span>
+                            {% if shares.Diff_Avg_All %}
+                                @ <span id="hedgeAvgDisplay" style="cursor: help;" title="{{ shares.Diff_Avg_All_Tip }}">{{shares.Diff_Avg_All}}</span>
+                            {% endif %}
+                        </span>
+                    </td>
+                    <td class="tablecenter" style="vertical-align: middle;">
+                        Overall exposure (With Option)
+                    </td>
+                    <td class="tablecenter" style="vertical-align: middle;">
+                        {% if shares.Diff_Avg_All %}
+                        <span data-toggle="tooltip" data-placement="top" title="Diff Qty * (Avg Premium Incl. Options + Upper Bound Price) = Total Hedge Value" style="cursor: help;">
+                            {{shares.Diff_Qty|floatformat:0}} * (<span style="cursor: help;" title="{{ shares.Diff_Avg_All_Tip }}">{{shares.Diff_Avg_All}}</span> + {{shares.Upper_Bound_Price}}) = ₹<span style="cursor: help;" title="₹{{ shares.Diff_Hedge_Total_All_Full }}">{{ shares.Diff_Hedge_Total_All_Short }}</span>
+                        </span>
+                        {% else %}
+                        <span style="cursor: help;" title="{{ shares.Diff_Qty_Tip }}">{{shares.Diff_Qty|floatformat:0}}</span>
+                        {% endif %}
                     </td>
                 </tr>
+                {% if shares.Diff_Avg_No_Opt %}
+                <tr id="hedgeExclOptionsRow" style="background-color: #f8f9fa;">
+                    <th class="tablelinel" style="width: 14%; white-space: normal; vertical-align: middle;">
+                        Difference Qty (Without Option)
+                    </th>
+                    <td class="tablecenter" style="vertical-align: middle;">
+                        <span>
+                            <span style="cursor: help;" title="{{ shares.Diff_Qty_Tip }}">{{shares.Diff_Qty|floatformat:0}}</span>
+                            @ <span style="cursor: help;" title="{{ shares.Diff_Avg_No_Opt_Tip }}">{{shares.Diff_Avg_No_Opt}}</span>
+                        </span>
+                    </td>
+                    <td class="tablecenter" style="vertical-align: middle;">
+                        Overall exposure (Without Option)
+                    </td>
+                    <td class="tablecenter" style="vertical-align: middle;">
+                        <span data-toggle="tooltip" data-placement="top" title="Diff Qty * (Avg Premium Excl. Options + Upper Bound Price) = Total Hedge Value" style="cursor: help;">
+                            {{shares.Diff_Qty|floatformat:0}} * (<span style="cursor: help;" title="{{ shares.Diff_Avg_No_Opt_Tip }}">{{shares.Diff_Avg_No_Opt}}</span> + {{shares.Upper_Bound_Price}}) = ₹<span style="cursor: help;" title="₹{{ shares.Diff_Hedge_Total_No_Opt_Full }}">{{ shares.Diff_Hedge_Total_No_Opt_Short }}</span>
+                        </span>
+                    </td>
+                </tr>
+                {% endif %}
 
             </tbody>
         </table>
@@ -1180,18 +1234,7 @@
 
 
 
-<div class="footer">
-    {% comment %} <a href="/{{IPOid}}/SetRate" class="btn button btn-dark"><span>Set Rate</span></a> {% endcomment %}
-    <a href="/{{IPOid}}/BUY" class="btn button btn-dark"><span>BUY</span></a>
-    <a href="/{{IPOid}}/SELL" class="btn button btn-dark"><span>SELL</span></a>
-    <a href="/{{IPOid}}/Order" class="btn button btn-dark"><span>Orders</span></a>
-    <a href="/{{IPOid}}/OrderDetail/BUY" class="btn button btn-dark" style="white-space: nowrap;"><span>App. Buy Order (PAN)</span></a>
-    <a href="/{{IPOid}}/OrderDetail/SELL" class="btn button btn-dark" style="white-space: nowrap;"><span>App. Sell Order (PAN)</span></a>
-    <a href="/{{IPOid}}/Billing" class="btn button btn-dark"><span>Client Wise Billing</span></a>
-    <a href="/{{IPOid}}/Status" class="btn button btn-dark"><span>Group Wise Billing</span></a>
-    <a href="/{{IPOid}}/Dashboard/A" class="btn button btn-dark disabled"><span>Analysis</span></a>
-    <!-- <a href="PremiumBilling" class="btn button btn-dark" style="white-space: nowrap;"><span>Premium Billing</span></a> -->
-</div>
+{% include "partials/ipo_footer.html" with footer_active='Analysis' %}
 <!-- JAVASCRIPT FOR ADDGROUP FORM VALIDATION -->
 <script>
     // Example starter JavaScript for disabling form submissions if there are invalid fields
@@ -1216,11 +1259,167 @@
     })()
 </script>
 
+<script>
+    function toggleHedgeRow() {
+        var row = document.getElementById('hedgeExclOptionsRow');
+        var icon = document.getElementById('hedgeToggleIcon');
+        if (row) {
+            if (row.style.display === 'none' || row.style.display === '') {
+                row.style.display = 'table-row';
+                if (icon) {
+                    icon.className = 'fa fa-caret-up';
+                }
+            } else {
+                row.style.display = 'none';
+                if (icon) {
+                    icon.className = 'fa fa-caret-down';
+                }
+            }
+        }
+    }
+
+    $(document).ready(function() {
+        // Table 1 average toggle
+        var savedT1Avg = localStorage.getItem('dashboard_t1_show_avg');
+        if (savedT1Avg === 'false') {
+            $('.toggleTable1AvgSwitch').prop('checked', false);
+            $('body').addClass('hide-table1-avg');
+        } else {
+            $('.toggleTable1AvgSwitch').prop('checked', true);
+            $('body').removeClass('hide-table1-avg');
+        }
+
+        $(document).on('change', '.toggleTable1AvgSwitch', function() {
+            var isChecked = $(this).is(':checked');
+            if (isChecked) {
+                $('body').removeClass('hide-table1-avg');
+                localStorage.setItem('dashboard_t1_show_avg', 'true');
+            } else {
+                $('body').addClass('hide-table1-avg');
+                localStorage.setItem('dashboard_t1_show_avg', 'false');
+            }
+        });
+
+        // Table 2 average toggle
+        var savedT2Avg = localStorage.getItem('dashboard_t2_show_avg');
+        if (savedT2Avg === 'false') {
+            $('.toggleTable2AvgSwitch').prop('checked', false);
+            $('body').addClass('hide-table2-avg');
+        } else {
+            $('.toggleTable2AvgSwitch').prop('checked', true);
+            $('body').removeClass('hide-table2-avg');
+        }
+
+        $(document).on('change', '.toggleTable2AvgSwitch', function() {
+            var isChecked = $(this).is(':checked');
+            if (isChecked) {
+                $('body').removeClass('hide-table2-avg');
+                localStorage.setItem('dashboard_t2_show_avg', 'true');
+            } else {
+                $('body').addClass('hide-table2-avg');
+                localStorage.setItem('dashboard_t2_show_avg', 'false');
+            }
+            alignHedgeTableColumns();
+        });
+
+        function alignHedgeTableColumns() {
+            var shareTable = $('.toggleTable2AvgSwitch').closest('table')[0];
+            var hedgeTable = document.getElementById('hedgeSummaryTable');
+            if (!shareTable || !hedgeTable) return;
+            if (window.innerWidth < 992) {                     // tablets / phones: the rows are cards, no columns to line up
+                hedgeTable.querySelectorAll('colgroup col').forEach(function(col) { col.style.width = ''; });
+                return;
+            }
+            var dataRow = shareTable.querySelector('tbody tr:nth-child(2)');
+            if (!dataRow || dataRow.children.length < 8) return;
+            var widths = Array.from(dataRow.children).map(function(cell) {
+                return cell.getBoundingClientRect().width;
+            });
+            var cols = hedgeTable.querySelectorAll('colgroup col');
+            if (cols.length === 4) {
+                cols[0].style.width = widths[0] + 'px';
+                cols[1].style.width = (widths[1] + widths[2]) + 'px';
+                cols[2].style.width = (widths[3] + widths[4]) + 'px';
+                cols[3].style.width = (widths[5] + widths[6] + widths[7]) + 'px';
+            }
+        }
+        alignHedgeTableColumns();
+        $(window).on('resize', alignHedgeTableColumns);
+    });
+</script>
+
 
 <!-- Optional JavaScript; choose one of the two! -->
 
 <!-- Option 1: Bootstrap Bundle with Popper -->
 <script src="{% static 'JS/bootstrap.bundle.min.js' %}"></script>
+<!-- Subject To "Avg. by" dropdown: every Subject To "@ average" switches between the average per application and that figure / lot size ("premium"); remembered in the browser under the key the Status modal of the Orders page also uses -->
+<script>
+    function changeSubjectToAvgMode(mode, select) {
+        var chosen = (mode === 'premium') ? 'premium' : 'application';
+        var selects = Array.prototype.slice.call(document.querySelectorAll('.subjectToAvgSelect'));
+        var index = selects.indexOf(select);
+        if (select) select.value = chosen;
+        /* each table has its own dropdown: only the "@ average" cells of the table the dropdown sits in change */
+        var scope = select ? (select.closest('table') || document) : document;
+        scope.querySelectorAll('.subjectto-avg-disp').forEach(function (cell) {
+            var value = chosen === 'premium' ? cell.dataset.avgPrem : cell.dataset.avgApp;
+            cell.textContent = ' @ ' + (value || '0');
+            cell.title = (chosen === 'premium' ? cell.dataset.tipPrem : cell.dataset.tipApp) || '';
+        });
+        try { localStorage.setItem('subjectToAvgModeTable' + index, chosen); } catch (e) { /* private mode: it just is not remembered */ }
+    }
+    (function () {
+        /* defaults: the upper table shows the average per application, the lower one the premium (per share) */
+        document.querySelectorAll('.subjectToAvgSelect').forEach(function (select, index) {
+            var saved = index === 1 ? 'premium' : 'application';
+            try { saved = localStorage.getItem('subjectToAvgModeTable' + index) || saved; } catch (e) { /* default */ }
+            changeSubjectToAvgMode(saved, select);
+        });
+    })();
+</script>
+<script>
+    /* Hover formula on the figure left of every "@ average" in the two tables (counts, shares): what the number is made of. */
+    (function () {
+        var DASHBOARD = 'A';
+        var cells = [['Kostak', 'Retail'], ['Kostak', 'SHNI'], ['Kostak', 'BHNI'], ['Subject To', 'Retail'], ['Subject To', 'SHNI'], ['Subject To', 'BHNI'], ['Premium', '']];
+        var rows = {'BUY Count': 'BUY', 'SELL Count': 'SELL', 'NET Count': 'NET', 'Share Purchase Qty': 'BUY', 'Share Sell Qty': 'SELL', 'NET Qty': 'NET'};
+        function figure(td) { return parseFloat((td.firstChild && td.firstChild.textContent || '0').replace(/,/g, '')) || 0; }
+        function words(parts) { return parts.filter(Boolean).join(' '); }
+        document.querySelectorAll('tbody tr, tfoot tr').forEach(function (tr) {     /* NET is in the tfoot */
+            var head = tr.querySelector(':scope > th[scope="row"]');
+            var label = head && head.textContent.trim();
+            if (!label || !rows.hasOwnProperty(label) || tr.children.length !== 8) { return; }
+            var side = rows[label], isShares = label.indexOf('Qty') !== -1;
+            var table = tr.closest('table'), siblings = Array.prototype.slice.call(table.querySelectorAll('tr')).filter(function (r) {
+                var h = r.querySelector(':scope > th[scope="row"]'); return h && rows.hasOwnProperty(h.textContent.trim()) && (h.textContent.indexOf('Qty') !== -1) === isShares;
+            });
+            var buyRow = siblings[0], sellRow = siblings[1];
+            for (var i = 0; i < cells.length; i++) {
+                var td = tr.children[i + 1], name = words(cells[i]);
+                if (!td || td.querySelector('.figure-formula')) { continue; }
+                var text = td.firstChild;
+                if (!text || text.nodeType !== 3) { continue; }
+                var tip;
+                if (side === 'NET') {
+                    var buy = buyRow ? figure(buyRow.children[i + 1]) : 0, sell = sellRow ? figure(sellRow.children[i + 1]) : 0;
+                    tip = label + ' = ' + (isShares ? 'Share Purchase Qty - Share Sell Qty' : 'BUY Count - SELL Count') + '\n= ' + buy + ' - ' + sell + ' = ' + (buy - sell);
+                } else if (isShares && cells[i][0] !== 'Premium' && DASHBOARD === 'A') {
+                    tip = label + ' = Expected Shares Of ' + name + ' ' + side + ' (Entered In The Expected Applications Form)';
+                } else if (isShares && cells[i][0] !== 'Premium') {
+                    tip = label + ' = Sum Of Allotted Quantity Of The Allotted ' + name + ' ' + side + ' Applications';
+                } else {
+                    tip = label + ' = Sum Of Quantity Of All ' + name + ' ' + side + ' Orders';
+                }
+                var span = document.createElement('span');
+                span.className = 'figure-formula';
+                span.style.cursor = 'help';
+                span.title = tip;
+                span.textContent = text.textContent;
+                td.replaceChild(span, text);
+            }
+        });
+    })();
+</script>
 {% include 'partials/ipo_shortcuts.html' %}
-
 {% endblock %}

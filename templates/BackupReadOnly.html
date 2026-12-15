@@ -430,11 +430,12 @@
                             })
                             .on('keyup', function (e) {
                                 e.stopPropagation();
+                                var cursorPosition = this.selectionStart, selectionEnd = this.selectionEnd;   // keep the caret / selection as it was
     
                                 $(this).trigger('change');
                                 $(this)
                                     .focus()[0]
-                                    .setSelectionRange(cursorPosition, cursorPosition);
+                                    .setSelectionRange(cursorPosition, selectionEnd);
                             });
                     });
                     var lastCell = $('.filters th').eq(

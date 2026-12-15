@@ -276,34 +276,82 @@
         transition:all 0.5s ease 0s;
     }
 
-    .container .card.card-dull {
-        opacity: 0.85;
-        transition: opacity 0.3s ease;
+    .card-status-bar {
+        position: absolute;
+        top: 8px;
+        right: 12px;
+        z-index: 10;
+        display: inline-flex;
+        align-items: center;
     }
 
-    .container .card.card-dull:hover {
-        opacity: 1;
+    .status-indicator {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.3px;
+        padding: 2px 8px;
+        border-radius: 12px;
+        line-height: 1.4;
     }
 
-    .container .card.card-dull .box {
-        background: #e2e4e8 !important;
-        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.25) !important;
+    .status-indicator.listed {
+        color: #d97706;
+        background: rgba(245, 158, 11, 0.12);
+        border: 1px solid rgba(245, 158, 11, 0.25);
     }
 
-    .container .card.card-dull:hover .box {
-        background: #dcdfe3 !important;
-        box-shadow: 0 15px 35px rgba(0, 0, 0, 0.3) !important;
+    .status-indicator.in-progress {
+        color: #16a34a;
+        background: rgba(34, 197, 94, 0.12);
+        border: 1px solid rgba(34, 197, 94, 0.25);
     }
 
-    .container .card.card-dull .card-title {
-        color: #555555 !important;
-        border-bottom-color: #666666 !important;
+    .status-dot {
+        position: relative;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        display: inline-block;
+        flex-shrink: 0;
     }
 
-    .container .card.card-dull .card-body .indexbtn span {
-        background: #eef0f2 !important;
-        color: #495057 !important;
-        border-color: #adb5bd !important;
+    .status-dot.orange {
+        background-color: #f59e0b;
+        box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7);
+        animation: pulse-orange 1.8s infinite;
+    }
+
+    .status-dot.green {
+        background-color: #22c55e;
+        box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+        animation: pulse-green 1.8s infinite;
+    }
+
+    @keyframes pulse-orange {
+        0% {
+            box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.8);
+        }
+        70% {
+            box-shadow: 0 0 0 6px rgba(245, 158, 11, 0);
+        }
+        100% {
+            box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+        }
+    }
+
+    @keyframes pulse-green {
+        0% {
+            box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.8);
+        }
+        70% {
+            box-shadow: 0 0 0 6px rgba(34, 197, 94, 0);
+        }
+        100% {
+            box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
+        }
     }
 
     .row {
@@ -683,8 +731,262 @@
             color: rgb(0, 0, 0);
             margin: 0px 0px 0px 0px;
         }
-
     }
+
+    @media screen and (max-width: 1650px) {
+        .status-text {
+            display: none !important;
+        }
+        .status-indicator {
+            padding: 4px !important;
+            border-radius: 50% !important;
+        }
+    }
+
+     @media screen and (max-width: 1171px) {
+        .status-text {
+            display: block !important;
+        }
+        .status-indicator {
+           display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.3px;
+            padding: 2px 8px !important;
+            border-radius: 12px !important;
+            line-height: 1.4;
+        }
+    }
+
+    @media screen and (max-width: 900px) {
+        .status-text {
+            display: none !important;
+        }
+        .status-indicator {
+            padding: 4px !important;
+            border-radius: 50% !important;
+        }
+    }
+
+    .heder-bar {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        position: fixed;
+        top: 40px;
+        left: 0;
+        right: 0;
+        margin: 0 !important;
+        padding: 10px 20px !important;
+        min-height: 54px;
+    }
+
+    .heder-bar h1 {
+        margin: 0;
+        font-size: 2rem;
+        line-height: 1.2;
+    }
+
+    .ipo-filter-controls {
+        position: absolute;
+        right: 20px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .ipo-status-select {
+        height: 34px;
+        padding: 4px 10px;
+        font-size: 13px;
+        border: 1px solid #ced4da;
+        border-radius: 6px;
+        background-color: #fff;
+        color: #333;
+        cursor: pointer;
+        outline: none;
+    }
+
+    .ipo-status-select:focus {
+        border-color: #80bdff;
+        box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.15);
+    }
+
+    .ipo-search-wrapper {
+        position: relative;
+        width: 230px;
+    }
+
+    .ipo-search-input {
+        width: 100%;
+        height: 34px;
+        padding: 4px 28px 4px 30px;
+        font-size: 13px;
+        border: 1px solid #ced4da;
+        border-radius: 6px;
+        background-color: #fff;
+        color: #333;
+        outline: none;
+    }
+
+    .ipo-search-input:focus {
+        border-color: #80bdff;
+        box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.15);
+    }
+
+    .ipo-search-icon {
+        position: absolute;
+        left: 9px;
+        top: 50%;
+        transform: translateY(-50%);
+        color: #6c757d;
+        font-size: 13px;
+        pointer-events: none;
+    }
+
+    .ipo-search-clear {
+        position: absolute;
+        right: 7px;
+        top: 50%;
+        transform: translateY(-50%);
+        background: none;
+        border: none;
+        color: #6c757d;
+        font-size: 16px;
+        line-height: 1;
+        cursor: pointer;
+        display: none;
+        padding: 0 2px;
+    }
+
+    .ipo-search-clear:hover {
+        color: #212529;
+    }
+
+    .ipo-search-dropdown {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 0;
+        right: 0;
+        max-height: 260px;
+        overflow-y: auto;
+        background: #fff;
+        border: 1px solid #ced4da;
+        border-radius: 6px;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+        z-index: 1050;
+        display: none;
+        text-align: left;
+    }
+
+    .ipo-search-option {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 10px;
+        font-size: 13px;
+        color: #212529;
+        cursor: pointer;
+        border-bottom: 1px solid #f1f3f5;
+    }
+
+    .ipo-search-option:last-child {
+        border-bottom: none;
+    }
+
+    .ipo-search-option:hover,
+    .ipo-search-option.active {
+        background-color: #f1f5f9;
+    }
+
+    .ipo-search-option-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: 500;
+    }
+
+    .ipo-search-option-status {
+        font-size: 11px;
+        padding: 1px 6px;
+        border-radius: 10px;
+        flex-shrink: 0;
+    }
+
+    .ipo-search-option-status.listed {
+        background: #fff3e0;
+        color: #e65100;
+    }
+
+    .ipo-search-option-status.in-progress {
+        background: #e8f5e9;
+        color: #2e7d32;
+    }
+
+    .ipo-no-results {
+        width: 100%;
+        text-align: center;
+        padding: 28px 16px;
+        color: #495057;
+        font-size: 16px;
+        font-weight: 600;
+        display: none;
+    }
+
+    @media screen and (max-width: 900px) {
+        .heder-bar {
+            flex-direction: row;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 6px 10px !important;
+            min-height: 44px;
+        }
+        .heder-bar h1 {
+            font-size: 1.15rem;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .ipo-filter-controls {
+            position: static;
+            flex: 1 1 auto;
+            min-width: 0;
+            justify-content: flex-end;
+            flex-wrap: nowrap;
+            gap: 5px;
+        }
+        .ipo-status-select {
+            height: 30px;
+            padding: 2px 4px;
+            font-size: 11.5px;
+            flex: 0 0 auto;
+            max-width: 92px;
+        }
+        .ipo-search-wrapper {
+            flex: 1 1 0;
+            width: auto;
+            min-width: 85px;
+            max-width: 175px;
+        }
+        .ipo-search-input {
+            height: 30px;
+            font-size: 12px;
+            padding: 2px 22px 2px 24px;
+        }
+        .ipo-search-icon {
+            left: 7px;
+            font-size: 11px;
+        }
+        .ipo-search-dropdown {
+            left: auto;
+            right: 0;
+            min-width: 230px;
+            max-width: calc(100vw - 20px);
+        }
+    }
+
 </style>
 
 
@@ -716,34 +1018,59 @@
     {% endif %}
 {% endfor %}
 
-<nav>        
-    <center>
-        <h1 class="fixed-top heder" style="position: fixed; z-index: 9;">
-            Current IPOs</h1>
-    </center>
+<nav>
+    <div class="fixed-top heder heder-bar" style="position: fixed; z-index: 15; top:8px">
+        <h1>Current IPOs</h1>
+        <div class="ipo-filter-controls">
+            <select id="ipoStatusFilter" class="ipo-status-select" title="Filter by IPO status">
+                <option value="all">All Status</option>
+                <option value="in-progress">In-progress</option>
+                <option value="listed">Listed</option>
+            </select>
+            <div class="ipo-search-wrapper" id="ipoSearchWrapper">
+                <i class="fa fa-search ipo-search-icon" aria-hidden="true"></i>
+                <input type="text" id="ipoSearchInput" class="ipo-search-input" placeholder="Search IPO..." autocomplete="off">
+                <button type="button" id="ipoSearchClear" class="ipo-search-clear" title="Clear search" aria-label="Clear search">&times;</button>
+                <div id="ipoSearchDropdown" class="ipo-search-dropdown"></div>
+            </div>
+        </div>
+    </div>
 </nav>
 <div class="container ">
 
-    <div class="card-deck active responsive">
+    <div id="ipoNoResults" class="ipo-no-results">No IPOs match your search.</div>
+    <div class="card-deck active responsive" style="margin-top: 10px; margin-bottom: 10px;">
       {% comment %} {% for i in product %} {% endcomment %}
 
         {% for i in entry %}
-        <div class="main">
-            <div class="card{% if i.PreOpenPrice and i.PreOpenPrice != 0 and i.IPOPrice != i.PreOpenPrice %} card-dull{% endif %}">
+        <div class="main ipo-card-item" data-ipo-name="{{ i.IPOName }}" data-ipo-status="{% if i.PreOpenPrice and i.PreOpenPrice != 0 and i.IPOPrice != i.PreOpenPrice %}listed{% else %}in-progress{% endif %}">
+            <div class="card">
 
                 <div class="box">
 
                     <div class="content">
 
                         <div class="card-body">
+                            <div class="card-status-bar">
+                                {% if i.PreOpenPrice and i.PreOpenPrice != 0 and i.IPOPrice != i.PreOpenPrice %}
+                                    <span class="status-indicator listed">
+                                        <span class="status-dot orange"></span>
+                                        <span class="status-text">Listed</span>
+                                    </span>
+                                {% else %}
+                                    <span class="status-indicator in-progress">
+                                        <span class="status-dot green"></span>
+                                        <span class="status-text">In-progress</span>
+                                    </span>
+                                {% endif %}
+                            </div>
 
-                            <h5 class="card-title card-title-adjusted">
-                                {{ i.IPOName }}
-                                {% comment %} {% if i.IPOName|length > 13 %}
-                                    {{ i.IPOName|slice:":13" }}...
-                                {% else %} {% endcomment %}
-                                    {% comment %} {{ i.IPOName }} {% endcomment %}
-                                {% comment %} {% endif %} {% endcomment %}
+                            <h5 class="card-title card-title-adjusted" title="{{ i.IPOName }}">
+                                {% if i.IPOName|length > 15 %}
+                                    {{ i.IPOName|slice:":15" }}...
+                                {% else %}
+                                    {{ i.IPOName }}
+                                {% endif %}
                             </h5>
                             <div>
                                 <div class="row">
@@ -796,7 +1123,7 @@
                                     <div class="column1">
                                         <div>
                                             <a href="{{ i.id }}/SELL" class="indexbtn"><span >SELL</span></a>
-                                            <a href="{{ i.id }}/Dashboard/A" class="indexbtn"><span>Analysis</span></a>
+                                            <a href="{{ i.id }}/Dashboard/open" class="indexbtn"><span>Analysis</span></a>
                                             
                                             <a href="{{ i.id }}/OrderDetail/SELL" class="indexbtn"><span>App. Sell Order (PAN)</span></a>                
                                             <a href="{{ i.id }}/Status" class="indexbtn"><span>Group Wise Billing</span></a><br>
@@ -889,10 +1216,155 @@
           const cardTitles = document.querySelectorAll('.card-title-adjusted');
           cardTitles.forEach(adjustFontSize);
         
-          // Adjust font size on window resize
+          // Keep fixed header below navbar and container below header across all viewports
+          const topNavbar = document.querySelector('nav.navbar');
+          const hederBar = document.querySelector('.heder-bar');
+          const mainContainer = document.querySelector('.container');
+
+          function syncLayoutOffsets() {
+            const navHeight = topNavbar ? topNavbar.offsetHeight : 40;
+            if (hederBar) {
+              hederBar.style.top = navHeight + 'px';
+            }
+            if (mainContainer && hederBar) {
+              mainContainer.style.marginTop = (navHeight + hederBar.offsetHeight + 12) + 'px';
+            }
+          }
+
+          syncLayoutOffsets();
+
+          // Adjust font size and layout offsets on window resize
           window.addEventListener('resize', () => {
             cardTitles.forEach(adjustFontSize);
+            syncLayoutOffsets();
           });
+
+          // IPO Search & Dropdown Filter
+          const searchInput = document.getElementById('ipoSearchInput');
+          const searchClear = document.getElementById('ipoSearchClear');
+          const searchDropdown = document.getElementById('ipoSearchDropdown');
+          const searchWrapper = document.getElementById('ipoSearchWrapper');
+          const statusFilter = document.getElementById('ipoStatusFilter');
+          const noResultsEl = document.getElementById('ipoNoResults');
+          const ipoCards = Array.from(document.querySelectorAll('.ipo-card-item'));
+
+          function getFilterState() {
+            return {
+              query: (searchInput ? searchInput.value : '').trim().toLowerCase(),
+              status: statusFilter ? statusFilter.value : 'all'
+            };
+          }
+
+          function renderDropdown() {
+            if (!searchDropdown) return;
+            const { query, status } = getFilterState();
+            const matches = ipoCards.filter(card => {
+              const name = (card.dataset.ipoName || '').toLowerCase();
+              const cardStatus = card.dataset.ipoStatus || '';
+              return (!query || name.includes(query)) && (status === 'all' || cardStatus === status);
+            });
+
+            searchDropdown.innerHTML = '';
+            if (matches.length === 0) {
+              const empty = document.createElement('div');
+              empty.className = 'ipo-search-option';
+              empty.style.color = '#6c757d';
+              empty.style.cursor = 'default';
+              empty.textContent = 'No matching IPOs';
+              searchDropdown.appendChild(empty);
+            } else {
+              matches.forEach(card => {
+                const name = card.dataset.ipoName || '';
+                const cardStatus = card.dataset.ipoStatus || 'in-progress';
+                const item = document.createElement('div');
+                item.className = 'ipo-search-option';
+
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'ipo-search-option-name';
+                nameSpan.textContent = name;
+
+                const statusSpan = document.createElement('span');
+                statusSpan.className = 'ipo-search-option-status ' + cardStatus;
+                statusSpan.textContent = cardStatus === 'listed' ? 'Listed' : 'In-progress';
+
+                item.appendChild(nameSpan);
+                item.appendChild(statusSpan);
+                item.addEventListener('mousedown', (e) => {
+                  e.preventDefault();
+                  searchInput.value = name;
+                  applyIpoFilters();
+                  searchDropdown.style.display = 'none';
+                });
+                searchDropdown.appendChild(item);
+              });
+            }
+          }
+
+          function applyIpoFilters() {
+            const { query, status } = getFilterState();
+            let visibleCount = 0;
+
+            ipoCards.forEach(card => {
+              const name = (card.dataset.ipoName || '').toLowerCase();
+              const cardStatus = card.dataset.ipoStatus || '';
+              const visible = (!query || name.includes(query)) && (status === 'all' || cardStatus === status);
+              card.style.display = visible ? '' : 'none';
+              if (visible) visibleCount += 1;
+            });
+
+            if (searchClear) {
+              searchClear.style.display = query ? 'block' : 'none';
+            }
+            if (noResultsEl) {
+              noResultsEl.style.display = (ipoCards.length > 0 && visibleCount === 0) ? 'block' : 'none';
+            }
+          }
+
+          if (searchInput && searchDropdown) {
+            searchInput.addEventListener('focus', () => {
+              renderDropdown();
+              searchDropdown.style.display = 'block';
+            });
+
+            searchInput.addEventListener('input', () => {
+              applyIpoFilters();
+              renderDropdown();
+              searchDropdown.style.display = 'block';
+            });
+
+            searchInput.addEventListener('keydown', (e) => {
+              if (e.key === 'Escape') {
+                searchDropdown.style.display = 'none';
+                searchInput.blur();
+              } else if (e.key === 'Enter') {
+                searchDropdown.style.display = 'none';
+              }
+            });
+
+            document.addEventListener('click', (e) => {
+              if (searchWrapper && !searchWrapper.contains(e.target)) {
+                searchDropdown.style.display = 'none';
+              }
+            });
+          }
+
+          if (searchClear) {
+            searchClear.addEventListener('click', () => {
+              searchInput.value = '';
+              applyIpoFilters();
+              renderDropdown();
+              searchInput.focus();
+            });
+          }
+
+          if (statusFilter) {
+            statusFilter.addEventListener('change', () => {
+              applyIpoFilters();
+              if (searchDropdown && searchDropdown.style.display === 'block') {
+                renderDropdown();
+              }
+            });
+          }
         });
         </script>
 

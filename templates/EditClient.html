@@ -124,7 +124,7 @@
                 </b></label>
             <!-- id="id_id" -->
             <input type="text" name="PANNo" id="PANNo" class="form-control" placeholder="Enter Pannumber"
-                style="text-transform: uppercase;" maxlength="10" minlength="10" value="{{ employee.PANNo }}"
+                style="text-transform: uppercase;" maxlength="10" minlength="10" pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]" title="5 letters, 4 digits, 1 letter (e.g. ABCDE1234F)" value="{{ employee.PANNo }}"
                 autofocus="autofocus" onfocus="this.select()" required>
             <div class="invalid-feedback">
                 Enter PAN Number.

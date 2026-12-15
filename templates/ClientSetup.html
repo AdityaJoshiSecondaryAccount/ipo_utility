@@ -214,7 +214,7 @@
                             <div class="modal-body">
                                 <div class="mb-3">
                                     <label for="PANNo" class="form-label"><b>PAN Number <span class="text-danger">*</span></b></label>
-                                    <input type="text" class="form-control" placeholder="Enter PAN number" name="PANNo" id="PANNo" maxlength="10" minlength="10" style="text-transform: uppercase;" required>
+                                    <input type="text" class="form-control" placeholder="Enter PAN number" name="PANNo" id="PANNo" maxlength="10" minlength="10" pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]" title="5 letters, 4 digits, 1 letter (e.g. ABCDE1234F)" style="text-transform: uppercase;" required>
                                     <div class="invalid-feedback">Please Enter PAN Number.</div>
                                 </div>
                                 <div class="mb-3">
@@ -261,7 +261,7 @@
                     <div class="d-flex justify-content-center gap-2">
                         <button type="button" class="btn btn-outline-secondary" style="height: 40px;width: 79px;min-width: 120px;margin: 4px 2px;" data-dismiss="modal">Cancel</button>
                         <button type="button" class="btn btn-outline-danger "  onclick="downloadAndRedirect('{{ page_number }}')">Delete</button>
-                        <iframe id="downloadIframe" style="display:none; "></iframe>
+                        <iframe id="downloadIframe" name="downloadIframe" style="display:none; "></iframe>
                     </div>
                 </div>
             </div>
@@ -366,7 +366,6 @@
 
         // Initialize DataTable
         var pageLength = "{{ client_page_size|default:'50' }}";
-        console.log(pageLength)
         pageLength = pageLength === "All" ? -1 : parseInt(pageLength, 10);
         
         var table = $('#example').DataTable({
@@ -374,9 +373,9 @@
             scrollX: true,
             scrollY: "70vh",
             scrollCollapse: true,
-            {% comment %} lengthChange: true, {% endcomment %}
+            // {% comment %} lengthChange: true, {% endcomment %}
             info: false,
-            {% comment %} pageLength: pageLength, {% endcomment %}
+            // {% comment %} pageLength: pageLength, {% endcomment %}
             responsive: true,
             paging: false,        // Disable DataTables pagination
             info: false,          // Hide DataTables info
@@ -387,38 +386,27 @@
             {   
                 extend: 'collection',
                 text: 'Download',
-                    buttons: [
-                    {
-                        extend: 'excel',
-                        text: 'Excel',
-                            exportOptions: { columns: [1, 2, 3, 4] },
-                            customize: function (xlsx) {
-                            var sheet = xlsx.xl.worksheets['sheet1.xml'];
-                            $('row:first', sheet).remove();
-                        }
-                    },
-                    {
-                        extend: 'pdf',
-                        text: 'PDF',
+                    buttons: getUniversalExportButtons(
+                        {
+                            exportOptions: { columns: [1, 2, 3, 4] }
+                        },
+                        {
                             exportOptions: { columns: [0, 1, 2, 3, 4], rows: ':visible', modifier: { page: 'current' } },
                             customize: function (doc) {
-                           doc.styles.tableHeader = {
-                                fillColor: 'grey',
-                                color: 'whitesmoke',
-                                bold: true,
-                                alignment: 'center',
-                            };
+                                doc.styles.tableHeader = {
+                                    fillColor: 'grey', color: 'whitesmoke', bold: true, alignment: 'center',
+                                };
                                 doc.styles.tableBodyEven = { alignment: 'center', fillColor: 'bisque' };
                                 doc.styles.tableBodyOdd = { alignment: 'center', fillColor: 'bisque' };
-                            doc.content[1].layout = {
+                                doc.content[1].layout = {
                                     hLineWidth: function () { return 1; },
                                     vLineWidth: function () { return 1; },
                                     hLineColor: function () { return 'black'; },
                                     vLineColor: function () { return 'black'; },
-                            };
+                                };
+                            }
                         }
-                    }
-                ]
+                    )
                 }
             ],
             initComplete: function () {
@@ -477,7 +465,7 @@
             // Clear the flag so it doesn't auto-focus on completely fresh manual navigations
             // UNLESS they type again.
         }
-
+        
         $('#table-search').on('blur', function() {
             setTimeout(function() {
                 if (!$(document.activeElement).is('#table-search')) {
@@ -581,10 +569,11 @@
         if (!iframe) {
             iframe = document.createElement('iframe');
             iframe.id = 'downloadIframe';
+            iframe.name = 'downloadIframe';       // a form can target a frame only by its name
             iframe.style.display = 'none';
             document.body.appendChild(iframe);
         }
-        iframe.src = `/DeleteAllClient?page=${page}`;
+        ipoPost(`/DeleteAllClient?page=${page}`, 'downloadIframe');       // POST into the hidden frame: the report downloads, the page reloads when it is done
         const intervalId = setInterval(function () {
             if (document.cookie.split(';').some((item) => item.trim().startsWith('download_complete='))) {
                 clearInterval(intervalId);

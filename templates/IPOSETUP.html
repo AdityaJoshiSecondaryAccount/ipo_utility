@@ -11,11 +11,11 @@
 <link rel="stylesheet" href="{% static  'DataTables/css/dataTables.bootstrap5.min.css' %}">
 
 <style>
-    /*
+    /* 
     body {
         font-family: Arial, Helvetica, sans-serif;
 
-    }
+    } 
     */
     #example_wrapper{
         margin-top: 2% !important;
@@ -1289,7 +1289,7 @@
                                                 <div class="form-group col-md-6">
                                                     <button type="button" class="btn btn-outline-danger" style="width: 50%;"
                                                         class="deletebtn"
-                                                        onclick="window.location.href='delete/{{ i.id }}';">Delete</button>
+                                                        onclick="ipoPost('delete/{{ i.id }}');">Delete</button>
                                                 </div>
                                         </center>
                                     </div>
@@ -1314,13 +1314,13 @@
             <ul class="pagination justify-content-end text-left" style="margin: 0; margin-right:2%;">
                 <!-- First page link -->
                 <li class="page-item">
-                    <a class="page-link" href="/IPOSETUP?page=1">First</a>
+                    <a class="page-link" href="/IPOSETUP?page=1{% if SearchQuery %}&SearchQuery={{ SearchQuery|urlencode }}{% endif %}">First</a>
                 </li>
                 
                 <!-- Previous page link -->
                 {% if page_obj.has_previous %}
                     <li class="page-item">
-                        <a class="page-link" href="/IPOSETUP?page={{ page_obj.previous_page_number }}">Previous</a>
+                        <a class="page-link" href="/IPOSETUP?page={{ page_obj.previous_page_number }}{% if SearchQuery %}&SearchQuery={{ SearchQuery|urlencode }}{% endif %}">Previous</a>
                     </li>
                 {% else %}
                     <li class="page-item disabled">
@@ -1336,7 +1336,7 @@
                 <!-- Next page link -->
                 {% if page_obj.has_next %}
                     <li class="page-item">
-                        <a class="page-link" href="/IPOSETUP?page={{ page_obj.next_page_number }}">Next</a>
+                        <a class="page-link" href="/IPOSETUP?page={{ page_obj.next_page_number }}{% if SearchQuery %}&SearchQuery={{ SearchQuery|urlencode }}{% endif %}">Next</a>
                     </li>
                 {% else %}
                     <li class="page-item disabled">
@@ -1346,7 +1346,7 @@
                 
                 <!-- Last page link -->
                 <li class="page-item">
-                    <a class="page-link" href="/IPOSETUP?page={{ page_obj.paginator.num_pages }}">Last</a>
+                    <a class="page-link" href="/IPOSETUP?page={{ page_obj.paginator.num_pages }}{% if SearchQuery %}&SearchQuery={{ SearchQuery|urlencode }}{% endif %}">Last</a>
                 </li>
             </ul>
         </div> {% endcomment %}
@@ -1356,7 +1356,7 @@
                 <!-- Always show the first page -->
                 {% if page_obj.number != 1 %}
                     <li class="page-item">
-                        <a class="page-link" href="/IPOSETUP?page=1">1</a>
+                        <a class="page-link" href="/IPOSETUP?page=1{% if SearchQuery %}&SearchQuery={{ SearchQuery|urlencode }}{% endif %}">1</a>
                     </li>
                 {% endif %}
                 
@@ -1371,7 +1371,7 @@
                 {% for num in page_obj.paginator.page_range %}
                     {% if num > 1 and num < page_obj.number and num >= page_obj.number|add:'-2' %}
                         <li class="page-item">
-                            <a class="page-link" href="/IPOSETUP?page={{ num }}">{{ num }}</a>
+                            <a class="page-link" href="/IPOSETUP?page={{ num }}{% if SearchQuery %}&SearchQuery={{ SearchQuery|urlencode }}{% endif %}">{{ num }}</a>
                         </li>
                     {% endif %}
                 {% endfor %}
@@ -1385,7 +1385,7 @@
                 {% for num in page_obj.paginator.page_range %}
                     {% if num > page_obj.number and num < page_obj.number|add:'3' and num < page_obj.paginator.num_pages %}
                         <li class="page-item">
-                            <a class="page-link" href="/IPOSETUP?page={{ num }}">{{ num }}</a>
+                            <a class="page-link" href="/IPOSETUP?page={{ num }}{% if SearchQuery %}&SearchQuery={{ SearchQuery|urlencode }}{% endif %}">{{ num }}</a>
                         </li>
                     {% endif %}
                 {% endfor %}
@@ -1400,7 +1400,7 @@
                 <!-- Always show the last page -->
                 {% if page_obj.number != page_obj.paginator.num_pages %}
                     <li class="page-item">
-                        <a class="page-link" href="/IPOSETUP?page={{ page_obj.paginator.num_pages }}">{{ page_obj.paginator.num_pages }}</a>
+                        <a class="page-link" href="/IPOSETUP?page={{ page_obj.paginator.num_pages }}{% if SearchQuery %}&SearchQuery={{ SearchQuery|urlencode }}{% endif %}">{{ page_obj.paginator.num_pages }}</a>
                     </li>
                 {% endif %}
             </ul>
@@ -1528,16 +1528,29 @@ deleteIpoButton.addEventListener("click", function() {
             .clone(true)
             .addClass('filters')
             .appendTo('#example thead');
+        // Name cells show at most 20 characters + '...'; exports use the full name kept in the link's title.
+        function fullIpoNameForExport(data, row, column, node) {
+            var link = node ? $(node).find('a[title]') : $();
+            if (column === 1 && link.length) {
+                return link.attr('title');
+            }
+            return $('<div>').html(data).text().trim();
+        }
+
         var pageLength = "{{ Ip_page_size|default:'50' }}";
         pageLength = pageLength === "All" ? -1 : parseInt(pageLength, 10);
     
         var table = $('#example').DataTable({
             stateSave: true,
+            stateLoadParams: function (settings, data) {
+                data.length = pageLength;      // the Show N / All select decides, not the remembered length
+            },
             orderCellsTop: true,
             scrollX: true,
             scrollY: "70vh",
             scrollCollapse: true,
-            order: [[0, 'desc']],
+            order: [],
+            columnDefs: [ { orderable: false, targets: [13] } ],
             {% comment %} fixedHeader: true, {% endcomment %}
             {% comment %} lengthMenu: [50, 100, 150, 200,-1], {% endcomment %}
             lengthChange: true,
@@ -1550,32 +1563,23 @@ deleteIpoButton.addEventListener("click", function() {
             {   
                 extend: 'collection',
                 text: 'Download',
-                buttons:[
+                buttons: getUniversalExportButtons(
                     {
-                        extend: 'excel',
-                        text: 'Excel',
                         exportOptions: {
-                            columns: [1, 2, 3, 4,5,6,7,8,9,10,11,12],
-                        },
-                        customize: function(xlsx) {
-                            var sheet = xlsx.xl.worksheets['sheet1.xml'];
-                    
-                            $('row:first', sheet).remove();
+                            columns: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+                            format: { body: fullIpoNameForExport }
                         }
                     },
                     {
-                        extend: 'pdf',
-                        text: 'PDF',
                         exportOptions: {
-                            columns: [0, 1, 2, 3, 4,5,6,7,8,9,10,11,12],
+                            columns: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
                             rows: ':visible',
-                            modifier: {
-                                page: 'current'
-                            }
+                            modifier: { page: 'current' },
+                            format: { body: fullIpoNameForExport }
                         },
                         customize: function(doc) {
-                           {% comment %} doc.pageMargins = [60, 50, 100, 100]; {% endcomment %}
-                           doc.styles.tableHeader = {
+                            {% comment %} doc.pageMargins = [60, 50, 100, 100]; {% endcomment %}
+                            doc.styles.tableHeader = {
                                 fillColor: 'grey',
                                 color: 'whitesmoke',
                                 bold: true,
@@ -1595,29 +1599,22 @@ deleteIpoButton.addEventListener("click", function() {
                             doc.content[1].table.heights = Array(table.rows({ page: 'current' }).count() + 1).join('*').split('');*/
 
                             doc.content[1].layout = {
-                                hLineWidth: function(i, node) {
-                                    return 1; 
-                                },
-                                vLineWidth: function(i, node) {
-                                    return 1; 
-                                },
-                                hLineColor: function(i, node) {
-                                    return 'black'; 
-                                },
-                                vLineColor: function(i, node) {
-                                    return 'black'; 
-                                },
+                                hLineWidth: function(i, node) { return 1; },
+                                vLineWidth: function(i, node) { return 1; },
+                                hLineColor: function(i, node) { return 'black'; },
+                                vLineColor: function(i, node) { return 'black'; }
                             };
                         }
                     }
-                ]
+                )
             },                
                 
             ],
             initComplete: function () {
                 var api = this.api();
-    
-                
+
+                // Disable DataTables native client-side search instantly
+                $('input[type="search"]').off();
                 api
                     .columns(':not(:last-child)')
                     .eq(0)
@@ -1654,11 +1651,12 @@ deleteIpoButton.addEventListener("click", function() {
                             })
                             .on('keyup', function (e) {
                                 e.stopPropagation();
+                                var cursorPosition = this.selectionStart, selectionEnd = this.selectionEnd;   // keep the caret / selection as it was
     
                                 $(this).trigger('change');
                                 $(this)
                                     .focus()[0]
-                                    .setSelectionRange(cursorPosition, cursorPosition);
+                                    .setSelectionRange(cursorPosition, selectionEnd);
                             });
                     });
                     var lastCell = $('.filters th').eq(
@@ -1693,6 +1691,42 @@ deleteIpoButton.addEventListener("click", function() {
             .appendTo( '#example_wrapper .col-md-6:eq(0)' );
 
         var table = $('#example').DataTable();
+        
+        var sortCol = '{{ sort_col|default:"" }}';
+        var sortDir = '{{ sort_dir|default:"" }}';
+        if (sortCol) {
+            $('#example').off('order.dt');
+            table.order([parseInt(sortCol), sortDir]).draw(false);
+        }
+
+        // Every redraw (e.g. typing in a column filter box) fires order.dt as well. Only a sort that
+        // differs from the one this page was loaded with should reload the page.
+        var loadedOrder = $('#example').DataTable().order();
+        var loadedOrderKey = (loadedOrder && loadedOrder.length) ? loadedOrder[0][0] + ':' + loadedOrder[0][1] : '';
+        $('#example').on('order.dt', function(e, settings, ordArr) {
+            var colIndex = '';
+            var dir = '';
+            
+            if (ordArr && ordArr.length > 0) {
+                var order = ordArr[0];
+                colIndex = order.col.toString();
+                dir = order.dir;
+            }
+            if ((colIndex === '' ? '' : colIndex + ':' + dir) === loadedOrderKey) {
+                return;                     // a redraw, not a new sort
+            }
+            
+            var currentUrlSortCol = $('#sort_col').val();
+            var currentUrlSortDir = $('#sort_dir').val();
+            
+            if (colIndex !== currentUrlSortCol || dir !== currentUrlSortDir) {
+                $('#example tbody').css({'opacity': '0.3', 'pointer-events': 'none'});
+                
+                $('#sort_col').val(colIndex);
+                $('#sort_dir').val(dir);
+                $('#filter_form').submit();
+            }
+        });
 
         var dataTableLengthDiv = document.getElementById('example_length');
 
@@ -1714,7 +1748,7 @@ deleteIpoButton.addEventListener("click", function() {
             '<button type="button" id="add-ipo-btn" class="btn btn-outline-success bi d-flex justify-content-center align-items-center" style="float:right;" data-bs-toggle="modal" data-bs-target="#ADDIPO">' +
                 'ADD IPO' +
             '</button>' +
-            '<button type="button" id="bulk-delete-btn" class="btn btn-danger bi d-none justify-content-center align-items-center" style="float:right;" data-bs-toggle="modal" data-bs-target="#bulkDeleteModal" data-toggle="modal" data-target="#bulkDeleteModal">' +
+            '<button type="button" id="bulk-delete-btn" class="btn btn-danger bi d-none justify-content-center align-items-center" style="float:right;" data-toggle="modal" data-target="#bulkDeleteModal">' +
                 'Delete &nbsp;<i class="fa fa-trash" aria-hidden="true" style="font-size:16px;"></i>' +
             '</button>' +
         '</div>';
@@ -1733,9 +1767,11 @@ deleteIpoButton.addEventListener("click", function() {
         
         // Create the new form HTML for rows per page selection
         var formHtml = `
-            <form method="POST" action="/IPOSETUP" style="display: inline-block; margin-bottom: 0;">
+            <form method="POST" action="/IPOSETUP" style="display: inline-block; margin-bottom: 0;" id="filter_form"> 
                 {% csrf_token %}
-                <label class="slr" for="page_size" style="margin-bottom: 0;">Show
+                <input type="hidden" name="sort_col" id="sort_col" value="{{ sort_col|default:'' }}">
+                <input type="hidden" name="sort_dir" id="sort_dir" value="{{ sort_dir|default:'' }}">
+                <label class="slr" for="page_size" style="margin-bottom: 0;">Show 
                 <select name="Ip_page_size" id="Ip_page_size" onchange="this.form.submit()">
                     <option value="{{Ip_page_size}}" style='display:None;' {% if Ip_page_size|default_if_none:50 == 50 %}selected{% endif %}>{{Ip_page_size}}</option>
                     <option value="50" {% if Ip_page_size == 50 %}selected{% endif %}>50</option>
@@ -1746,11 +1782,14 @@ deleteIpoButton.addEventListener("click", function() {
                 </select>
                 Rows</label>
                 <input type="hidden" name="page" value="{{ page_obj.number }}">
+                <input type="hidden" name="SearchQuery" id="search_input_hidden" value="">
             </form>
         `;
     
         // Append the form to a specific element
         $('.dataTables_length').addClass('d-flex align-items-center').append(formHtml);
+        // sorting / changing the page size keeps the current search
+        $('#search_input_hidden').val("{{ SearchQuery|default:''|escapejs }}");
 
         $('#selectAll').on('click', function() {
             var isChecked = $(this).prop('checked');
@@ -1812,6 +1851,89 @@ deleteIpoButton.addEventListener("click", function() {
 
         // Set the initial page length when the page loads (from the server-side)
         table.page.len({{ Ip_page_size|default:50 }}).draw(); {% endcomment %}
+        // Live debounce search across all database records
+        var searchDebounceTimer = null;
+        var isSubmittingOrderSearch = false;
+
+        function submitSearchForm(searchVal) {
+            var $form = $('#filter_form'); // use filter_form id for IPOSETUP
+            if (!$form.length) $form = $('form[action*="/IPOSETUP"]');
+            if ($form.length) {
+                isSubmittingOrderSearch = true;
+                sessionStorage.setItem('iposetup_search_focused', 'true');
+                var $hidden = $form.find('input[name="SearchQuery"]');
+                if (!$hidden.length) {
+                    $form.append('<input type="hidden" name="SearchQuery" id="search_input_hidden" value="' + $('<div>').text(searchVal).html() + '">');
+                } else {
+                    $hidden.val(searchVal);
+                }
+                $form.submit();
+            }
+        }
+
+        // Apply initial search query to input and restore focus/cursor even when cleared
+        var initialSearch = "{{ SearchQuery|default:''|escapejs }}";
+
+        // The restore below re-runs at 20-800 ms after load. Once the user starts typing, clicking or
+        // pasting, stop: otherwise it wipes what they typed or pulls the cursor into the search box.
+        var userTouchedPage = false;
+        ['keydown', 'input', 'mousedown', 'touchstart', 'paste'].forEach(function (evName) {
+            document.addEventListener(evName, function () { userTouchedPage = true; }, { capture: true, once: true });
+        });
+
+        function restoreOrderSearchFocus() {
+            if (userTouchedPage) return;
+            var $input = $('input[type="search"]');
+            if ($input.length) {
+                if ($input.val() !== initialSearch) {
+                    $input.val(initialSearch);
+                }
+                if (sessionStorage.getItem('iposetup_search_focused') === 'true' || initialSearch.length > 0) {
+                    $input.focus();
+                    try {
+                        var len = $input.val().length;
+                        $input[0].setSelectionRange(len, len);
+                    } catch(e) {}
+                }
+            }
+        }
+
+        restoreOrderSearchFocus();
+        setTimeout(restoreOrderSearchFocus, 20);
+        setTimeout(restoreOrderSearchFocus, 100);
+        setTimeout(restoreOrderSearchFocus, 250);
+        setTimeout(restoreOrderSearchFocus, 500);
+        setTimeout(restoreOrderSearchFocus, 800);
+
+        $(document).on('blur', '.dataTables_filter input, input[type="search"]', function() {
+            if (!isSubmittingOrderSearch) {
+                setTimeout(function() {
+                    if (!isSubmittingOrderSearch && !$(document.activeElement).is('#example_filter input, .dataTables_filter input, input[type="search"]')) {
+                        sessionStorage.removeItem('iposetup_search_focused');
+                    }
+                }, 150);
+            }
+        });
+
+        $(document).on('input', 'input[type="search"]', function() {
+            var val = $(this).val();
+            sessionStorage.setItem('iposetup_search_focused', 'true');
+            clearTimeout(searchDebounceTimer);
+            // Automatic search across entire database after typing stops (500ms debounce)
+            searchDebounceTimer = setTimeout(function() {
+                submitSearchForm(val);
+            }, 500);
+        });
+
+        $(document).on('keydown', 'input[type="search"]', function(e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                console.log('Enter key detected, submitting instantly');
+                clearTimeout(searchDebounceTimer);
+                sessionStorage.setItem('iposetup_search_focused', 'true');
+                submitSearchForm($(this).val());
+            }
+        });
     });
 </script>
 <script>

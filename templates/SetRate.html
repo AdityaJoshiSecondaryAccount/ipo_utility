@@ -71,30 +71,8 @@
     }
 
    
-    .footer {
-        position: fixed;
-        left: 0;
-        bottom: 0;
-        width: 100%;
-        background-color: #686868;
-        color: white;
-        text-align: center;
-        padding: 5px 0px;
-        z-index: 999;
-    }
 
-    .button {
-        margin: 0px 10px;
-        color: black;
-        background-color: antiquewhite;
-        width: auto;
-    }   
 
-    .btn-dark.disabled, .btn-dark:disabled {
-        color: #000;
-        background-color: #ffddaf;
-        border-color: #040404;
-    }
     @media (max-width: 767px) {
         body {
         font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
@@ -127,25 +105,7 @@
         text-align: left;
         display: block ruby;
     }
-    .footer {
-            position: inherit;
-            left: 0;
-            bottom: 0;
-            width: auto;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            margin: 0px -15px;
-            display: grid;
-            z-index: 999;
-        }
-    .button {
-        margin: 0px 5px;
-        color: black;
-        background-color: antiquewhite;
-        width: 97%;
-    }  }
+      }
     @media (min-width: 768px) and (max-width: 979px) {
         body {
         margin: 0;
@@ -161,25 +121,6 @@
     .form{
         margin: 10% 0%;
         }
-        .footer {
-            position: inherit;
-            left: 0;
-            bottom: 0;
-            width: auto;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            margin: 0px -15px;
-            display: grid;
-            z-index: 999;
-        }
-    .button {
-        margin: 0px 5px;
-        color: black;
-        background-color: antiquewhite;
-        width: 98%;
-    }
     }
 </style>
     
@@ -301,18 +242,7 @@
 
 </div>
 
-<div class="footer">
-    <a href="/{{IPOid}}/SetRate" class="btn button btn-dark disabled"><span>Set Rate</span></a>
-    <a href="/{{IPOid}}/BUY" class="btn button btn-dark"><span>BUY</span></a>
-    <a href="/{{IPOid}}/SELL" class="btn button btn-dark"><span>SELL</span></a>
-    <a href="/{{IPOid}}/Order" class="btn button btn-dark"><span>Orders</span></a>
-    <a href="/{{IPOid}}/OrderDetail/BUY" class="btn button btn-dark" style="white-space: nowrap;"><span>App.-Buy Order Detail</span></a>
-    <a href="/{{IPOid}}/OrderDetail/SELL" class="btn button btn-dark" style="white-space: nowrap;"><span>App.-Sell Order Detail</span></a>
-    <a href="/{{IPOid}}/Billing" class="btn button btn-dark"><span>Client Wise Billing</span></a>
-    <a href="/{{IPOid}}/Status" class="btn button btn-dark"><span>Group Wise Billing</span></a>
-    <a href="/{{IPOid}}/Dashboard/A" class="btn button btn-dark"><span>Analysis</span></a>
-    <!-- <a href="PremiumBilling" class="btn button btn-dark" style="white-space: nowrap;"><span>Premium Billing</span></a> -->
-</div>
+{% include "partials/ipo_footer.html" with footer_active='SetRate' %}
 
 <script> 
 document.querySelector('input').addEventListener('input', e=>{

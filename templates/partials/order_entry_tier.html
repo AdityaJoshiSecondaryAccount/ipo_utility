@@ -1,0 +1,31 @@
+{# One Kostak / Subject To tier (Retail, SHNI or BHNI). Needs: r (a row of order_entry_views.ROWS), mainboard #}
+<div class="col-12 col-sm-6 col-lg-4 oe-tier" data-section="{{ r.investor|lower }}">
+    <div class="oe-tier-head d-lg-none">
+        <label class="oe-tier-label" name="{% if r.investor == 'RETAIL' %}Retailinvestor{% elif r.investor == 'SHNI' %}SHNIinvestor{% else %}BHNIinvestor{% endif %}">{% if r.investor == 'RETAIL' %}{% if mainboard %}Retail ( &lt; 15,000) {% else %}Retail ( &gt; 2 Lakhs) {% endif %}{% elif r.investor == 'SHNI' %}SHNI ( &gt; 2 Lakhs){% else %}BHNI ( &gt; 10 lakhs){% endif %}</label>
+        {% include 'partials/order_entry_hide_button.html' with key=r.investor|lower name=r.tier_name %}
+    </div>
+    <div class="form-row">
+        <div class="col-5 col-lg-4 col-xl-5">
+            <label class="labelA">Quantity</label>
+            <input type="number" name="{{ r.qty }}" min="1" class="form-control" placeholder="Qty" title="Application Qty"
+                aria-label="Quantity" inputmode="numeric" onkeypress="return event.charCode >= 48 && event.charCode <= 57">
+            <div class="invalid-feedback">Enter Valid Quantity.</div>
+        </div>
+        <div class="col-7 col-lg-8 col-xl-7">
+            <label class="labelA">Rate</label>
+            {% if r.premium_box %}
+            <div class="d-flex align-items-center">
+                <input type="text" name="{{ r.rate }}" id="subjectToRateInput{{ r.suffix }}" class="form-control input-small-font flex-grow-1" placeholder="Price per PAN" inputmode="decimal"
+                    oninput="this.value = this.value.replace(/[^0-9.-]/g, '').replace(/(\--*)\-/g, '$1').replace(/(\..*)\./g, '$1');" title="Price per PAN">
+                <div class="p-1 oe-premium-box">
+                    <input class="form-check-input" type="checkbox" name="{{ r.premium_box }}" id="{{ r.premium_box }}" onclick="toggleSubjectToRatePlaceholder('{{ r.suffix }}')" title="Primium Rate">
+                </div>
+            </div>
+            {% else %}
+            <input type="text" name="{{ r.rate }}" class="form-control" placeholder="Price per PAN" aria-label="Rate" inputmode="decimal"
+                oninput="this.value = this.value.replace(/[^0-9.-]/g, '').replace(/(\--*)\-/g, '$1').replace(/(\..*)\./g, '$1');" title="Application Rate">
+            {% endif %}
+            <div class="invalid-feedback">Enter Valid Rate.</div>
+        </div>
+    </div>
+</div>

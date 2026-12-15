@@ -8,6 +8,9 @@ import uuid
 # Create your models here.
 
 
+def get_default_expiry_date():
+    return (now() + timedelta(days=365)).date()
+
 class CustomUser(AbstractUser):
     Broker_id = models.CharField(max_length=1000, default=None, null=True)
     Group_id = models.CharField(max_length=1000, default=None, null=True)
@@ -17,7 +20,12 @@ class CustomUser(AbstractUser):
     Group_limit = models.IntegerField(blank=True, null=True)
     Premium_Order_limit = models.IntegerField(blank=True, null=True)
     Allotment_access = models.BooleanField(max_length=100, default=False, null=True)
-    Expiry_Date = models.DateField(default=now() + timedelta(days=365))
+
+    allotment_daily_limit = models.PositiveIntegerField(default=2500, help_text="Daily allotment search limit (number of PANs/values per 24 hours)")
+    allotment_used_today = models.PositiveIntegerField(default=0, help_text="Number of allotment searches performed in the current 24-hour window")
+    allotment_window_start = models.DateTimeField(default=timezone.now, help_text="Start timestamp of the current 24-hour allotment search window")
+    
+    Expiry_Date = models.DateField(default=get_default_expiry_date)
     AppPassword = models.CharField(max_length=100, default=None,blank=True,null=True)
     # Broker_Id = models.OneToOneField(User, on_delete=models.CASCADE)
 
@@ -25,6 +33,11 @@ class CustomUser(AbstractUser):
     TelegramApi_key = models.CharField(max_length=100, blank=True, null=True)
     Mobileno = models.CharField(max_length=15, blank=True, null=True)
     Telegram_session = models.CharField(max_length=10000, blank=True, null=True)
+
+    # 2FA Fields
+    two_factor_enabled = models.BooleanField(default=False)
+    two_factor_secret = models.CharField(max_length=100, default=None, null=True, blank=True)
+    backup_codes = models.JSONField(default=list, blank=True)
 
 class CurrentIpoName(models.Model):
     user = models.ForeignKey(
@@ -100,6 +113,10 @@ class ClientDetail(models.Model):
     ClientIdDpId = models.CharField(max_length=100,  blank=True)
     Active = models.BooleanField(default=True)
 
+    class Meta:
+        # every PAN lookup (paste, CSV upload, client search) is "this broker's client with this PAN"
+        indexes = [models.Index(fields=['user', 'PANNo'], name='client_user_pan_idx')]
+
     def save(self, *args, **kwargs):
         self.PANNo = self.PANNo.upper()
         self.Name = self.Name.upper()
@@ -165,6 +182,10 @@ class Order(models.Model):
     Telly = models.CharField(max_length=100, default='False', null=True)
     tally_timestamp = models.DateTimeField(null=True, blank=True)
     remark = models.JSONField(null=True, blank=True, default=None)
+
+    class Meta:
+        # every Order Detail / Billing / Status / Dashboard list starts from "this broker's BUY (or SELL) orders of one IPO"
+        indexes = [models.Index(fields=['user', 'OrderIPOName', 'OrderType'], name='order_user_ipo_type_idx')]
     
     def save(self, *args, **kwargs):
         # self.OrderGroup.GroupName = self.OrderGroup.GroupName.upper()

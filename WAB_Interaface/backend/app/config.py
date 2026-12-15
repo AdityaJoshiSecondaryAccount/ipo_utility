@@ -8,18 +8,31 @@ PROJECT_ROOT = BASE_DIR.parent
 ENV_FILE = PROJECT_ROOT / ".env"
 
 class Settings(BaseSettings):
-    WHATSAPP_ACCESS_TOKEN: str = ""
-    WHATSAPP_PHONE_NUMBER_ID: str = "1287337667797572"
-    WHATSAPP_BUSINESS_ACCOUNT_ID: str = "1001693916214003"
-    WHATSAPP_WEBHOOK_VERIFY_TOKEN: str = "ADwealth_WA_Webhook_2026"
-    WHATSAPP_APP_SECRET: str = ""
-    WHATSAPP_API_VERSION: str = "v21.0"
-    
+    # ==========================================
+    # ACTIVE: ADwealth Working Account (+91 99240 29092)
+    # ==========================================
+    WHATSAPP_ACCESS_TOKEN: str = os.environ.get("WHATSAPP_ACCESS_TOKEN", "")
+    WHATSAPP_PHONE_NUMBER_ID: str = os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "")
+    WHATSAPP_BUSINESS_ACCOUNT_ID: str = os.environ.get("WHATSAPP_BUSINESS_ACCOUNT_ID", "")
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN: str = os.environ.get("WHATSAPP_WEBHOOK_VERIFY_TOKEN", "")
+    WHATSAPP_APP_ID: str = os.environ.get("WHATSAPP_APP_ID", "1808436580366942")
+    WHATSAPP_APP_SECRET: str = os.environ.get("WHATSAPP_APP_SECRET", "")
+    INTERNAL_API_SECRET: str = os.environ.get("INTERNAL_API_SECRET", "")
+    WHATSAPP_API_VERSION: str = os.environ.get("WHATSAPP_API_VERSION", "v25.0")
+    WHATSAPP_FLOW_ID: str = os.environ.get("WHATSAPP_FLOW_ID", "")
+    WHATSAPP_FLOW_MODE: str = os.environ.get("WHATSAPP_FLOW_MODE", "draft")
+    WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE: str | None = os.environ.get("WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE", None)
+
     # Internal routing
     EXISTING_DJANGO_WEBHOOK_URL: str = "http://127.0.0.1:8000/whatsapp/webhook/"
+
+    # Database: read from .env, or use local SQLite when IPO_LOCAL_DB=1 (matches Django settings.py)
+    DATABASE_URL: str = (
+        f"sqlite+aiosqlite:///{(PROJECT_ROOT.parent / 'db_local.sqlite3').as_posix()}"
+        if os.environ.get("IPO_LOCAL_DB") == "1"
+        else os.environ.get("DATABASE_URL", "")
+    )
     
-    # Database (Unified with Django IPO Utility db.sqlite3)
-    DATABASE_URL: str = f"sqlite+aiosqlite:///{PROJECT_ROOT.parent}/db.sqlite3"
     
     # Server ports
     HOST: str = "0.0.0.0"
@@ -32,3 +45,6 @@ class Settings(BaseSettings):
     )
 
 settings = Settings()
+
+if os.environ.get("IPO_LOCAL_DB") == "1":
+    settings.DATABASE_URL = f"sqlite+aiosqlite:///{(PROJECT_ROOT.parent / 'db_local.sqlite3').as_posix()}"

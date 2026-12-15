@@ -1,10 +1,25 @@
 {% load static %}
-{% load pwa %}
+
 <!doctype html>
 <html lang="en">
 
 <head>
-    {% progressive_web_app_meta %}
+    <!-- Favicon -->
+    <link rel="icon" type="image/x-icon" href="{% static 'image/favicon.ico' %}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{% static 'image/favicon-32x32.png' %}">
+    <link rel="icon" type="image/png" sizes="16x16" href="{% static 'image/favicon-16x16.png' %}">
+    <link rel="shortcut icon" href="{% static 'image/favicon.ico' %}">
+
+    {% if IS_WEB %}
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#f0a500">
+    <link rel="apple-touch-icon" href="{% static 'image/pwa_icon_192.png' %}">
+    {% endif %}
+
+    <!-- Required meta tags -->
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
     <!-- OLD Required meta tags -->
     <!-- <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no"> -->
@@ -17,7 +32,7 @@
     <!-- OLD Bootstrap CSS -->
     <link rel="stylesheet" href="{% static  'CSS/bootstrap.min.css' %}">
     <link rel="stylesheet" href="{% static  'CSS/font-awesome.min.css' %}">
-    <link rel="stylesheet" href="{% static  'CSS/jquery-ui.css' %}">
+    <!-- <link rel="stylesheet" href="{% static  'CSS/jquery-ui.css' %}"> -->
     <link rel="stylesheet" href="{% static  'CSS/loader.css' %}">
     <!-- <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.2/css/all.min.css" /> -->
 
@@ -38,15 +53,33 @@
             z-index: 1030;
         }
 
-        .footer {
-            z-index: 999;
+        #successalerts,
+        #success-alert,
+        .alert.fixed-top {
+            margin-top: 33px !important;
+            z-index: 9999 !important;
         }
+
+        /* The IPO name bar sits right under the top bar on every page: no rows show between them and nothing hides the name.
+           The top bar is 35px high on wide screens and 44px where it folds into the menu button. */
+        h3.fixed-top.iponame { margin-top: 35px !important; }
+        @media (max-width: 767.98px) {
+            h3.fixed-top.iponame { margin-top: 44px !important; }
+        }
+
 
         .navbar-dark .navbar-nav .active>.nav-link,
         .navbar-dark .navbar-nav .nav-link.active,
         .navbar-dark .navbar-nav .nav-link.show,
         .navbar-dark .navbar-nav .show>.nav-link {
             color: white;
+        }
+
+        .navbar-dark .navbar-nav .nav-link.disabled,
+        .navbar-nav .nav-link.disabled {
+            color: rgba(255, 255, 255, 0.45) !important;
+            cursor: not-allowed !important;
+            pointer-events: auto !important;
         }
 
         .user-dropdown {
@@ -65,6 +98,23 @@
         .navbar-expand-md .navbar-nav .logout {
             margin-top: 11.125px;
             margin-left: 4px;
+        }
+
+        /* Medium screens (a narrow window, or the browser's dev tools open): keep the menu on ONE line.
+           The text and the spacing shrink with the window instead of the items wrapping onto a second line
+           (they are at their normal size from about 1330 px wide). */
+        @media (min-width: 768px) {
+            .navbar-expand-md .navbar-nav,
+            .navbar-expand-md .navbar-collapse {
+                flex-wrap: nowrap;
+            }
+            .navbar-expand-md .navbar-nav .nav-link {
+                white-space: nowrap;
+                font-size: clamp(11px, 1.2vw, 16px);
+                line-height: 24px;      /* the same line box as at full size (1.5 x 16px), so the text stays on the bar's centre line */
+                padding-left: clamp(4px, 0.6vw, 8px);
+                padding-right: clamp(4px, 0.6vw, 8px);
+            }
         }
 
         .dropdown-menu {
@@ -504,14 +554,45 @@
             display: none;
             /* Initially hidden */
         }
+
+        .expiry-countdown-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 13px;
+            font-weight: 500;
+            padding: 4px 10px;
+            color: #ffffff;
+            white-space: nowrap;
+            letter-spacing: 0.2px;
+            border-left: 1px solid rgba(255, 255, 255, 0.25);
+            margin-right: 6px;
+        }
+
+        .expiry-countdown-pill i {
+            color: #ff9800;
+            font-size: 14px;
+        }
+
+        .expiry-countdown-pill .expiry-text-highlight {
+            color: #ff9800;
+            font-weight: 600;
+        }
+
+        .expiry-countdown-pill.urgent {
+            color: #ffcdd2;
+        }
+
+        .expiry-countdown-pill.urgent i,
+        .expiry-countdown-pill.urgent .expiry-text-highlight {
+            color: #ff5252;
+        }
     </style>
 </head>
 
 
 <body style="max-width: 100vw;">
-    <div class="loader">
-        <div class="loader-style-4"></div>
-    </div>
+    <div class="loader"><div class="loader-style-4"></div></div>
 
     <!-- NEW NAVBAR -->
 
@@ -524,7 +605,7 @@
 
         <button class="navbar-toggler navbar-toggler-right" type="button" data-toggle="collapse"
             data-target="#navbarNavAltMarkup" aria-controls="navbarNavAltMarkup" aria-expanded="false"
-            aria-label="Toggle navigation">
+            aria-label="Toggle navigation" style="font-size: 12px; Z-INDEX: 9999;">
             <span class="navbar-toggler-icon"></span>
         </button>
         {% comment %} <div class="expiry-message collapse fixed-top" id="expiry-message">
@@ -601,6 +682,15 @@
                 <li class="nav-item active">
                     <a class="nav-link" href="/trades"><b>|</b>&nbsp; Trades</a>
                 </li>
+                {% if request.user.groups.all.0.name == 'Broker' %}
+                <li class="nav-item active">
+                    {% if request.user.Allotment_access %}
+                    <a class="nav-link" href="/allotment-checker"><b>|</b>&nbsp; Allotment Checker</a>
+                    {% else %}
+                    <a class="nav-link disabled" href="javascript:void(0)" tabindex="-1" aria-disabled="true" title="Allotment checking is not enabled for this account. Contact support to enable it."><b>|</b>&nbsp; Allotment Checker</a>
+                    {% endif %}
+                </li>
+                {% endif %}
                 {% else %}
                 <span class="nav-link ms-2">
                     <b style="color: #fff;">|</b> &nbsp; Group Wise Dashboard
@@ -612,6 +702,10 @@
 
                 <span class="nav-link ms-2">
                     <b style="color: #fff;">|</b> &nbsp; Trades
+                </span>
+
+                <span class="nav-link ms-2">
+                    <b style="color: #fff;">|</b> &nbsp; Allotment Checker
                 </span>
 
                 <span class="nav-link ms-2">
@@ -627,30 +721,24 @@
                     <b style="color: #fff;">|</b> &nbsp; Backup
                 </span>
                 {% endif %}
-
-
                 {% if request.user.is_authenticated %}
                 <li class="nav-item active">
                     <a class="nav-link" href="/chat" style="color: #ffffff;"><b>|</b>&nbsp; WhatsApp Chat</a>
                 </li>
+                <li class="nav-item active">
+                    <a class="nav-link" href="/broker-tools/" style="color: #ffffff;"><b>|</b>&nbsp; Broker Tools</a>
+                </li>
                 {% endif %}
-
-
-
-                {% comment %} <li class="nav-item active">
-                    <a class="nav-link" href="/panalloted">IPO Allotment Analysis</a>
-                </li> {% endcomment %}
-
             </ul>
             <ul class="navbar-nav ml-auto" method="post" style="margin-bottom: 0px;margin-top: 2px;">
 
                 <li class="nav-item active">
                 </li>
 
-                <!-- <li class="nav-item active">
-                     <a class="nav-link" data-bs-toggle="modal" data-bs-target="#CreateUser">Create User</a>
-                    <a class="nav-link" href="/AddCustomerUser"><b>|</b>&nbsp;&nbsp;Create User</a>
-                </li> -->
+                <li class="nav-item d-flex align-items-center mr-2" id="navbar-expiry-container" style="display: none !important;">
+                    <span id="navbar-expiry-countdown" class="expiry-countdown-pill" title="Subscription Expiry Countdown"></span>
+                </li>
+
                 <li class="nav-item dropdown">
                     <!-- href="/" -->
                     <a class="nav-link dropdown-toggle" id="navbarDropdownMenuLink" role="button" data-toggle="dropdown"
@@ -770,6 +858,7 @@
                             <button type="button" class="btn btn-outline-secondary"
                                 style="margin-right: 60px; width: 25%;" data-bs-dismiss="modal">Close</button>
                             <a type="button" class="btn btn-outline-danger" style="margin-left:-20px; width: 25%;"
+                                onclick="try{sessionStorage.removeItem('expiry_banner_seen');}catch(e){}"
                                 href="/logout">Logout</a>
                         </div>
                     </center>
@@ -806,6 +895,7 @@
                             <button type="button" class="btn btn-outline-secondary"
                                 style="margin-right: 60px; width: 25%;" data-bs-dismiss="modal">Close</button>
                             <a type="button" class="btn btn-outline-danger" style="margin-left:-20px; width: 25%;"
+                                onclick="try{sessionStorage.removeItem('expiry_banner_seen');}catch(e){}"
                                 href="/logout">Logout</a>
                         </div>
                     </center>
@@ -899,6 +989,29 @@
 
     {% block body %} {% endblock %}
 
+    <script>
+        // Deleting something is a POST with the CSRF token, never a link: a GET that deletes can be triggered by any
+        // web page the logged-in user visits. Use ipoPost('/DeleteGroup/5?page=1') where a button used to set
+        // window.location.href; the server answers with the same redirect and message as before.
+        // Pass a target (the name of an iframe) to keep the current page, e.g. a download that is followed by a reload.
+        function ipoPost(url, target) {
+            var token = '';
+            document.cookie.split(';').forEach(function (c) {
+                c = c.trim();
+                if (c.indexOf('csrftoken=') === 0) token = decodeURIComponent(c.substring(10));
+            });
+            var f = document.createElement('form');
+            f.method = 'POST';
+            f.action = url;
+            if (target) f.target = target;
+            var i = document.createElement('input');
+            i.type = 'hidden'; i.name = 'csrfmiddlewaretoken'; i.value = token;
+            f.appendChild(i);
+            document.body.appendChild(f);
+            f.submit();
+            if (target) setTimeout(function () { f.remove(); }, 1000);
+        }
+    </script>
 
     <script>
         $(".toggle-password1").click(function () {
@@ -935,39 +1048,118 @@
     </script>
 
     <script>
-        // JavaScript to show the message and hide it after 15 seconds
-        // JavaScript to show the message and hide it after 15 seconds
+        // Expiry notification banner + Navbar Countdown timer
         window.onload = function () {
             const messageElement = document.getElementById("expiry-message");
             const closeButton = document.getElementById("close-btn");
-
-            const today = new Date();
+            const navExpiryContainer = document.getElementById("navbar-expiry-container");
+            const navExpiryCountdown = document.getElementById("navbar-expiry-countdown");
 
             const expiryDateStr = "{{ expiry_date|date:'Y-m-d' }}";
-            const expiryDate = new Date(expiryDateStr);
+            if (!expiryDateStr || expiryDateStr === "" || expiryDateStr === "None") {
+                return;
+            }
 
-            const timeDiff = expiryDate - today; // difference in milliseconds
-            const daysDiff = Math.ceil(timeDiff / (1000 * 60 * 60 * 24)); // convert to days
+            // Expiry target: end of expiry day (23:59:59)
+            const expiryDate = new Date(expiryDateStr + "T23:59:59");
+            if (isNaN(expiryDate.getTime())) {
+                return;
+            }
 
+            let countdownInterval = null;
+
+            function formatTimeRemaining(ms) {
+                if (ms <= 0) {
+                    return "Expired";
+                }
+                const totalSeconds = Math.floor(ms / 1000);
+                const days = Math.floor(totalSeconds / (3600 * 24));
+                const hours = Math.floor((totalSeconds % (3600 * 24)) / 3600);
+
+                const pad = (n) => String(n).padStart(2, '0');
+                if (days > 0) {
+                    return `${days}d ${pad(hours)}h`;
+                }
+                return `${pad(hours)}h`;
+            }
+
+            function updateCountdownBadge() {
+                const now = new Date();
+                const remainingMs = expiryDate - now;
+
+                if (!navExpiryCountdown) return;
+
+                if (remainingMs <= 0) {
+                    navExpiryCountdown.innerHTML = '<i class="fa fa-exclamation-triangle"></i> <span class="expiry-text-highlight">Expired</span>';
+                    navExpiryCountdown.classList.add("urgent");
+                    if (countdownInterval) clearInterval(countdownInterval);
+                    return;
+                }
+
+                const remainingDays = remainingMs / (1000 * 60 * 60 * 24);
+                if (remainingDays <= 5) {
+                    navExpiryCountdown.classList.add("urgent");
+                } else {
+                    navExpiryCountdown.classList.remove("urgent");
+                }
+
+                navExpiryCountdown.innerHTML = '<i class="fa fa-clock-o"></i> Expires: <span class="expiry-text-highlight">' + formatTimeRemaining(remainingMs) + '</span>';
+            }
+
+            function showNavbarCountdown() {
+                if (!navExpiryContainer) return;
+                navExpiryContainer.style.setProperty("display", "inline-flex", "important");
+                updateCountdownBadge();
+                if (!countdownInterval) {
+                    countdownInterval = setInterval(updateCountdownBadge, 1000);
+                }
+            }
+
+            function transitionBannerToNavbar() {
+                if (messageElement && messageElement.style.display !== "none") {
+                    messageElement.style.display = "none";
+                }
+                sessionStorage.setItem("expiry_banner_seen", "true");
+                showNavbarCountdown();
+            }
+
+            const now = new Date();
+            const timeDiff = expiryDate - now;
+            const daysDiff = Math.ceil(timeDiff / (1000 * 60 * 60 * 24));
+
+            // Show expiry warnings when <= 15 days remaining
             if (daysDiff <= 15 && daysDiff >= 0) {
-                if (messageElement) {
-                    // Show the message
+                const bannerAlreadySeen = sessionStorage.getItem("expiry_banner_seen");
+
+                if (bannerAlreadySeen) {
+                    // Already saw banner this session, directly show countdown in navbar
+                    showNavbarCountdown();
+                } else if (messageElement) {
+                    // Show banner first on login / initial session visit
                     messageElement.style.display = "block";
 
-                    // Set a timeout to hide the message after 15 seconds (15000 ms)
-                    setTimeout(function () {
-                        messageElement.style.display = "none";
+                    // Hide banner after 15 seconds and switch to navbar countdown
+                    const bannerTimer = setTimeout(function () {
+                        transitionBannerToNavbar();
                     }, 15000);
 
-                    // Add event listener to the "X" button to manually close the message
-                    closeButton.addEventListener("click", function () {
-                        messageElement.style.display = "none";
-                    });
+                    // If user manually closes banner, transition immediately
+                    if (closeButton) {
+                        closeButton.addEventListener("click", function () {
+                            clearTimeout(bannerTimer);
+                            transitionBannerToNavbar();
+                        });
+                    }
+                } else {
+                    showNavbarCountdown();
                 }
+            } else if (daysDiff < 0) {
+                // Already expired
+                showNavbarCountdown();
             }
         };
     </script>
-
+{% if IS_WEB %}
     <!-- ======= PWA INSTALL BANNER ======= -->
     <div id="pwa-install-banner" style="display:none; position:fixed; bottom:0; left:0; right:0; z-index:9999;
     background: linear-gradient(135deg, #2c2c2c 0%, #3a3a3a 100%);
@@ -1082,7 +1274,279 @@
         })();
     </script>
     <!-- ======= END PWA INSTALL BANNER ======= -->
+{% endif %}
 
+
+    <!-- ======= UNIVERSAL DATATABLES EXPORT HELPER ======= -->
+    <script src="{% static 'JS/sweetalert2.all.min.js' %}"></script>
+    <script>
+        function downloadFullDataset(e, dt, button, config, exportType, customConfig, btnContext) {
+            let pageSizeSelect = $('select[name$="_page_size"], select[name="page_size"]').first();
+            let visibleRows = dt.rows({ search: 'applied' }).count();
+            let totalRows = visibleRows;
+            let isPartial = false;
+
+            // Text typed into the boxes under the column headings filters the rows of the table on screen only; the
+            // server knows nothing about it. Then the file is what the table shows, not the server's full list.
+            let columnFilterActive = dt.columns().search().toArray().some(function (text) { return text && text !== ''; });
+
+            // A page can state its server-side total explicitly: <... data-total-rows="303">
+            let explicitTotal = parseInt($('[data-total-rows]').first().attr('data-total-rows'), 10);
+            if (!columnFilterActive && !isNaN(explicitTotal) && explicitTotal > visibleRows) {
+                totalRows = explicitTotal;
+                isPartial = true;
+            }
+
+            // Otherwise detect total filtered rows from pagination info: e.g. "Showing 1 to 50 of 303 Rows" or "of 203 Rows"
+            let pageText = (isPartial || columnFilterActive) ? '' : $('p:contains("Showing"):contains("Rows"), .dataTables_info').first().text();
+            if (pageText) {
+                let match = pageText.match(/of\s+([0-9,]+)\s+Rows/i) || pageText.match(/of\s+([0-9,]+)\s+entries/i);
+                if (match) {
+                    let total = parseInt(match[1].replace(/,/g, ''), 10);
+                    if (total > visibleRows) {
+                        totalRows = total;
+                        isPartial = true;
+                    }
+                }
+            }
+
+            // Ensure export modifier exports all pages if full table is in DOM
+            if (!config.exportOptions) config.exportOptions = {};
+            if (!config.exportOptions.modifier) config.exportOptions.modifier = {};
+            config.exportOptions.modifier.page = 'all';
+            config.exportOptions.modifier.search = 'applied';
+
+            let execDefault = function(actionContext, targetDt, targetBtn, targetCfg) {
+                let exportAction = exportType === 'excel'
+                    ? $.fn.dataTable.ext.buttons.excelHtml5.action
+                    : $.fn.dataTable.ext.buttons.pdfHtml5.action;
+                
+                // Ensure processing method exists on actionContext to avoid TypeError
+                if (!actionContext || typeof actionContext.processing !== 'function') {
+                    actionContext = {
+                        processing: function() {}
+                    };
+                }
+                exportAction.call(actionContext, e, targetDt, targetBtn, targetCfg);
+            };
+
+            // Case A: The table already has all rows loaded in DOM
+            if (!isPartial || (pageSizeSelect.length && pageSizeSelect.val() === 'All')) {
+                Swal.fire({
+                    title: `Download ${exportType === 'excel' ? 'Excel' : 'PDF'}?`,
+                    html: `You are about to export all <b>${totalRows} rows</b> in the dataset.`,
+                    icon: 'info',
+                    showCancelButton: true,
+                    confirmButtonColor: '#007bff',
+                    cancelButtonColor: '#6c757d',
+                    confirmButtonText: `<i class="fas fa-file-${exportType}"></i> Download (${totalRows} Rows)`,
+                    cancelButtonText: 'Cancel'
+                }).then((result) => {
+                    if (result.isConfirmed) {
+                        execDefault(btnContext || this, dt, button, config);
+                    }
+                });
+                return;
+            }
+
+            // Case B: Server-side pagination is active (e.g. showing 50 of 203 rows)
+            // Fetch full filtered dataset in background without reloading user's screen
+            Swal.fire({
+                title: `Download Complete ${exportType === 'excel' ? 'Excel' : 'PDF'}?`,
+                html: `You are about to export all <b>${totalRows} rows</b> matching current filters.<br><br><span style="color: gray; font-size: 0.9em;"><i>*Note: Full data will be fetched in the background without altering your current page.</i></span>`,
+                icon: 'info',
+                showCancelButton: true,
+                confirmButtonColor: '#007bff',
+                cancelButtonColor: '#6c757d',
+                confirmButtonText: `<i class="fas fa-file-${exportType}"></i> Download All (${totalRows} Rows)`,
+                cancelButtonText: 'Cancel'
+            }).then((result) => {
+                if (!result.isConfirmed) return;
+
+                Swal.fire({
+                    title: 'Generating Export...',
+                    html: `Fetching all <b>${totalRows} rows</b>, please wait...`,
+                    allowOutsideClick: false,
+                    didOpen: () => {
+                        Swal.showLoading();
+                    }
+                });
+
+                let pageSizeName = pageSizeSelect.attr('name') || 'page_size';
+                let fetchUrl = new URL(window.location.href);
+                fetchUrl.searchParams.set(pageSizeName, 'All');
+                fetchUrl.searchParams.set('page', '1');
+
+                // If form exists with filters, serialize them into POST or GET request
+                let filterForm = pageSizeSelect.closest('form');
+                let fetchPromise;
+                if (filterForm.length && filterForm.attr('method') && filterForm.attr('method').toUpperCase() === 'POST') {
+                    let formData = new FormData(filterForm[0]);
+                    formData.set(pageSizeName, 'All');
+                    formData.set('page', '1');
+                    fetchPromise = fetch(filterForm.attr('action') || window.location.href, {
+                        method: 'POST',
+                        body: formData
+                    });
+                } else {
+                    fetchPromise = fetch(fetchUrl.toString(), { credentials: 'same-origin' });
+                }
+
+                fetchPromise
+                    .then(res => res.text())
+                    .then(html => {
+                        let parser = new DOMParser();
+                        let doc = parser.parseFromString(html, 'text/html');
+                        let tableId = dt.table().node().id;
+                        let fullTable = doc.getElementById(tableId);
+
+                        if (!fullTable) {
+                            throw new Error("Table element not found in complete dataset response");
+                        }
+
+                        // Remove clone header/filters rows if present
+                        $(fullTable).find('thead tr.filters').remove();
+
+                        let $temp = $('<div style="display:none; position:absolute; left:-9999px;"></div>').append(fullTable).appendTo('body');
+                        
+                        // Copy visibility states of columns from source dt to fullTable
+                        let colVisibility = [];
+                        dt.columns().every(function(idx) {
+                            colVisibility.push(this.visible());
+                        });
+
+                        // Merge export configurations
+                        let exportBtnConfig = $.extend(true, {
+                            extend: exportType,
+                            exportOptions: {
+                                modifier: {
+                                    page: 'all',
+                                    search: 'applied'
+                                }
+                            }
+                        }, customConfig);
+
+                        // If customConfig used columns: ':visible', ensure visible columns match current table
+                        if (exportBtnConfig.exportOptions && exportBtnConfig.exportOptions.columns === ':visible') {
+                            exportBtnConfig.exportOptions.columns = function(idx, data, node) {
+                                return colVisibility[idx] !== false && !$(node).hasClass('skip-export') && !$(node).hasClass('no-export');
+                            };
+                        }
+
+                        // Strip any custom wrapper action from exportBtnConfig so tempDt uses the original DataTables export action
+                        delete exportBtnConfig.action;
+
+                        let tempDt = $(fullTable).DataTable({
+                            paging: false,
+                            searching: true,
+                            info: false,
+                            order: dt.order(),
+                            buttons: [exportBtnConfig]
+                        });
+
+                        // Preserve search query if user typed into DataTables search filter
+                        let currentSearch = dt.search();
+                        if (currentSearch) {
+                            tempDt.search(currentSearch).draw();
+                        }
+
+                        // Execute export directly using DataTables buttons API
+                        let btnInst = tempDt.buttons(0);
+                        if (btnInst && btnInst.nodes().length) {
+                            btnInst.trigger();
+                        } else {
+                            execDefault(tempDt.button(0) || btnContext, tempDt, null, exportBtnConfig);
+                        }
+
+                        // Clean up
+                        setTimeout(() => {
+                            tempDt.destroy();
+                            $temp.remove();
+                            Swal.close();
+                        }, 500);
+                    })
+                    .catch(err => {
+                        console.error("Universal Export Error:", err);
+                        Swal.fire({
+                            icon: 'error',
+                            title: 'Export Error',
+                            text: 'Could not fetch full dataset automatically. Please select "All" from the rows dropdown to export.'
+                        });
+                    });
+            });
+        }
+
+        function getUniversalExportButtons(customExcelConfig = {}, customPdfConfig = {}) {
+            let mergedExcelConfig = $.extend(true, {}, customExcelConfig, {
+                title: '', // Prevents DataTables from inserting a title row
+            });
+
+            return [
+                $.extend(true, {
+                    extend: 'excel',
+                    text: 'Excel',
+                    title: '',
+                    action: function (e, dt, button, config) {
+                        downloadFullDataset(e, dt, button, config, 'excel', mergedExcelConfig, dt.button(button));
+                    }
+                }, mergedExcelConfig),
+                
+                $.extend(true, {
+                    extend: 'pdf',
+                    text: 'PDF',
+                    action: function (e, dt, button, config) {
+                        downloadFullDataset(e, dt, button, config, 'pdf', customPdfConfig, dt.button(button));
+                    }
+                }, customPdfConfig)
+            ];
+        }
+    </script>
+
+    <!-- ======= GENERIC CELL-CLICK CHECKBOX SELECTION ======= -->
+    <style>
+        /* Automatically show pointer cursor for any table cell with a checkbox inside */
+        /* A ticked row stands out, on every list: the pages keep the row's checkbox in its first cell.
+           The cells are coloured, not the row, because stripes, row colours and frozen columns paint the cells. */
+        table tbody tr:has(> :first-child input[type="checkbox"]:checked) > * {
+            background-color: #d6e6ff !important;
+            border-color: #9db7e2 !important;       /* the usual pale line disappears on blue */
+            /* merged borders give the top edge to the unticked row above, so it is drawn inside the cell */
+            box-shadow: inset 0 1px 0 #9db7e2 !important;
+        }
+        /* between two ticked rows the blue border is already there: a second line would look thick */
+        table tbody tr:has(> :first-child input[type="checkbox"]:checked)
+            + tr:has(> :first-child input[type="checkbox"]:checked) > * {
+            box-shadow: none !important;
+        }
+        /* ticked rows stay striped, like the others */
+        table tbody tr:nth-child(even):has(> :first-child input[type="checkbox"]:checked) > * {
+            background-color: #bcd4fa !important;
+        }
+
+        /* body header cells too (the Tally column is one). Not thead: clicking there sorts, it must not tick all */
+        td:has(input[type="checkbox"]), tbody th:has(input[type="checkbox"]) {
+            cursor: pointer;
+        }
+    </style>
+    <script>
+        $(document).ready(function() {
+            // Click anywhere in a cell to toggle its checkbox
+            $(document).on('click', 'td:has(input[type="checkbox"]), tbody th:has(input[type="checkbox"])', function(e) {
+                const targetTag = e.target.tagName.toLowerCase();
+                // Prevent duplicate toggling if clicking directly on interactive elements
+                if (e.target.type === 'checkbox' || targetTag === 'label' || targetTag === 'a' || targetTag === 'button') {
+                    return;
+                }
+                
+                var checkboxes = $(this).find('input[type="checkbox"]');
+                // Only toggle if there's exactly one checkbox in this cell to avoid ambiguity
+                if (checkboxes.length === 1) {
+                    checkboxes[0].click(); // Triggers native click AND change events correctly
+                }
+            });
+        });
+    </script>
+    <!-- ======= END GENERIC CELL-CLICK CHECKBOX SELECTION ======= -->
 </body>
 
 </html>

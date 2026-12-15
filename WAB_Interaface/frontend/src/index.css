@@ -1,4 +1,13 @@
 /* --- Design System & CSS Variables --- */
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
 :root {
   --bg-main: #0b141a;
   --bg-sidebar: #111b21;
@@ -548,6 +557,72 @@ body, html {
   border-top-right-radius: 0;
 }
 
+/* Message Options Menu & Dropdown */
+.message-menu-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: rgba(17, 27, 33, 0.7);
+  border: none;
+  color: var(--text-secondary);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  z-index: 5;
+}
+
+.message-bubble:hover .message-menu-btn,
+.message-menu-btn.active {
+  opacity: 1;
+}
+
+.message-menu-btn:hover {
+  color: var(--text-primary);
+  background: rgba(11, 20, 26, 0.9);
+}
+
+.message-dropdown-menu {
+  position: absolute;
+  top: 28px;
+  right: 4px;
+  background-color: #233138;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  min-width: 160px;
+  padding: 6px 0;
+  z-index: 1000;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.message-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.message-dropdown-item:hover {
+  background-color: #182229;
+}
+
+.message-dropdown-item.danger {
+  color: #ff5252;
+}
+
+.message-dropdown-item.danger:hover {
+  background-color: rgba(255, 82, 82, 0.12);
+}
+
 .message-meta {
   display: flex;
   align-items: center;
@@ -675,9 +750,13 @@ body, html {
   outline: none;
   color: var(--text-primary);
   font-size: 14px;
+  line-height: 20px;
+  min-height: 20px;
+  max-height: 84px;
   resize: none;
-  max-height: 120px;
-  line-height: 1.4;
+  overflow-y: auto;
+  font-family: inherit;
+  box-sizing: border-box;
 }
 
 .composer-textarea::placeholder {

@@ -53,7 +53,7 @@
         width: 100%;
         border: 1px solid #ddd;
         margin-bottom: 1%;
-        font-size: 0.75rem;
+        font-size: 0.80rem;
     }
 
     th,
@@ -68,6 +68,34 @@
         position: sticky !important;
         top: 0;
         z-index: 11;
+    }
+
+    /* Keep DataTables sort arrows strictly positioned inside the header cells */
+    table.dataTable thead th.sorting,
+    table.dataTable thead th.sorting_asc,
+    table.dataTable thead th.sorting_desc {
+        position: relative !important;
+        padding-right: 18px !important;
+    }
+
+    table.dataTable thead th.sorting:before,
+    table.dataTable thead th.sorting_asc:before,
+    table.dataTable thead th.sorting_desc:before {
+        position: absolute !important;
+        right: 4px !important;
+        bottom: 50% !important;
+        top: auto !important;
+        line-height: 9px !important;
+    }
+
+    table.dataTable thead th.sorting:after,
+    table.dataTable thead th.sorting_asc:after,
+    table.dataTable thead th.sorting_desc:after {
+        position: absolute !important;
+        right: 4px !important;
+        top: 50% !important;
+        bottom: auto !important;
+        line-height: 9px !important;
     }
 
     tr:nth-child(even) {
@@ -112,6 +140,12 @@
     .positions-toggle {
         position: relative;
         top: -4px;
+    }
+
+    .positions-toolbar-center {
+        display: flex;
+        justify-content: center;
+        align-items: center;
     }
 
     .positions-actions {
@@ -167,6 +201,19 @@
     table[id^="smeBillingTable_"]>tbody>tr> :nth-child(2):not(.dataTables_empty) {
         position: sticky !important;
         left: var(--frozen-tally-width);
+        max-width: 180px;
+        min-width: 140px;
+        width: 200px;
+    }
+
+    table[id^="mainboardBillingTable_"]>tbody>tr> :nth-child(2):not(.dataTables_empty) a,
+    table[id^="smeBillingTable_"]>tbody>tr> :nth-child(2):not(.dataTables_empty) a {
+        display: block;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        vertical-align: middle;
     }
 
     table[id^="mainboardBillingTable_"]>thead>tr:first-child>th:first-child,
@@ -205,38 +252,58 @@
             margin-left: 0;
             margin-bottom: 12px;
             padding: 8px 0 10px;
+            display: flex !important;
+            flex-wrap: wrap !important;
+            align-items: center !important;
         }
 
-        .positions-toolbar-left,
-        .positions-actions {
-            width: 100%;
-            max-width: 100%;
-            flex: 0 0 100%;
-            padding-right: 0;
-            padding-left: 0;
+        .positions-toolbar-left {
+            display: contents !important;
         }
 
         .positions-title {
-            display: block;
-            margin: 0 0 6px;
-            font-size: 1.6rem;
+            display: block !important;
+            width: 100% !important;
+            flex: 0 0 100% !important;
+            margin: 0 0 8px 0 !important;
+            font-size: 1.6rem !important;
         }
 
         .positions-toggle {
-            display: flex !important;
-            align-items: center;
+            display: inline-flex !important;
+            align-items: center !important;
             top: 0 !important;
-            margin-bottom: 10px;
+            margin-bottom: 10px !important;
+            flex: 0 0 auto !important;
+            width: auto !important;
         }
 
-        .positions-toggle label {
-            line-height: 1.2;
+        .positions-toggle select {
+            margin-left: 0 !important;
+            width: 130px !important;
+        }
+
+        .positions-toolbar-center {
+            display: inline-flex !important;
+            justify-content: flex-start !important;
+            align-items: center !important;
+            width: auto !important;
+            max-width: none !important;
+            flex: 1 1 auto !important;
+            margin-left: 12px !important;
+            margin-bottom: 10px !important;
+            padding: 0 !important;
         }
 
         .positions-actions {
-            display: flex;
-            flex-direction: column;
-            align-items: stretch;
+            width: 100% !important;
+            max-width: 100% !important;
+            flex: 0 0 100% !important;
+            padding-right: 0 !important;
+            padding-left: 0 !important;
+            display: flex !important;
+            flex-direction: column !important;
+            align-items: stretch !important;
             text-align: left !important;
         }
 
@@ -282,14 +349,63 @@
         }
 
         thead th {
-            position: static !important;
+            position: relative !important;
+            top: auto !important;
         }
 
+        /* Ensure DataTables sorting icons are positioned relative to their th cell */
+        table.dataTable thead>tr>th.sorting,
+        table.dataTable thead>tr>th.sorting_asc,
+        table.dataTable thead>tr>th.sorting_desc {
+            position: relative !important;
+            padding-right: 18px !important;
+        }
+
+        table.dataTable thead>tr>th.sorting:before,
+        table.dataTable thead>tr>th.sorting_asc:before,
+        table.dataTable thead>tr>th.sorting_desc:before {
+            position: absolute !important;
+            right: 4px !important;
+            bottom: 50% !important;
+            top: auto !important;
+            line-height: 9px !important;
+        }
+
+        table.dataTable thead>tr>th.sorting:after,
+        table.dataTable thead>tr>th.sorting_asc:after,
+        table.dataTable thead>tr>th.sorting_desc:after {
+            position: absolute !important;
+            right: 4px !important;
+            top: 50% !important;
+            bottom: auto !important;
+            line-height: 9px !important;
+        }
+
+        /* Unfreeze columns on smaller screens so the full table scrolls naturally */
         table[id^="mainboardBillingTable_"]>thead>tr:first-child>th:first-child,
         table[id^="mainboardBillingTable_"]>thead>tr:first-child>th:nth-child(2),
+        table[id^="mainboardBillingTable_"]>tbody>tr> :first-child:not(.dataTables_empty),
+        table[id^="mainboardBillingTable_"]>tbody>tr> :nth-child(2):not(.dataTables_empty),
         table[id^="smeBillingTable_"]>thead>tr:first-child>th:first-child,
-        table[id^="smeBillingTable_"]>thead>tr:first-child>th:nth-child(2) {
-            top: auto;
+        table[id^="smeBillingTable_"]>thead>tr:first-child>th:nth-child(2),
+        table[id^="smeBillingTable_"]>tbody>tr> :first-child:not(.dataTables_empty),
+        table[id^="smeBillingTable_"]>tbody>tr> :nth-child(2):not(.dataTables_empty) {
+            position: static !important;
+            left: auto !important;
+            top: auto !important;
+            z-index: auto !important;
+            max-width: none !important;
+            width: auto !important;
+            min-width: unset !important;
+        }
+
+        table[id^="mainboardBillingTable_"]>tbody>tr> :nth-child(2):not(.dataTables_empty) a,
+        table[id^="smeBillingTable_"]>tbody>tr> :nth-child(2):not(.dataTables_empty) a {
+            display: inline-block !important;
+            max-width: none !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+            white-space: nowrap !important;
         }
     }
 
@@ -298,13 +414,180 @@
         min-width: 95px;
         text-align: center;
     }
+
+    /* Custom Toggle Switch matching screenshot */
+    .custom-switch {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        cursor: pointer;
+        user-select: none;
+        margin-bottom: 0;
+    }
+    .custom-switch input[type="checkbox"] {
+        position: absolute;
+        opacity: 0;
+        width: 0;
+        height: 0;
+        margin: 0;
+        pointer-events: none;
+    }
+    .custom-switch-track {
+        display: inline-block;
+        position: relative;
+        width: 36px;
+        height: 18px;
+        background-color: #adb5bd;
+        border-radius: 18px;
+        transition: background-color 0.25s ease;
+        vertical-align: middle;
+        cursor: pointer;
+        margin-right: 8px;
+        flex-shrink: 0;
+    }
+    .custom-switch-track::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 14px;
+        height: 14px;
+        background-color: #ffffff;
+        border-radius: 50%;
+        transition: transform 0.25s ease;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+    .custom-switch input[type="checkbox"]:checked + .custom-switch-track {
+        background-color: #007bff;
+    }
+    .custom-switch input[type="checkbox"]:checked + .custom-switch-track::after {
+        transform: translateX(18px);
+    }
+
+    body.hide-avg-rate .row-avg-wrapper {
+        display: none !important;
+    }
+
+    /* IPO Multi-select Dropdown */
+    .ipo-multiselect-container {
+        position: relative;
+        display: inline-block;
+    }
+    .ipo-multiselect-btn {
+        background-color: #fff;
+        border: 1px solid #ced4da;
+        border-radius: 4px;
+        padding: 4px 10px;
+        font-size: 13px;
+        color: #495057;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: space-between;
+        min-width: 170px;
+        max-width: 260px;
+        text-align: left;
+        white-space: nowrap;
+        height: 31px;
+    }
+    .ipo-multiselect-btn:hover, .ipo-multiselect-btn:focus {
+        border-color: #80bdff;
+        outline: 0;
+        box-shadow: 0 0 0 0.2rem rgba(0,123,255,.25);
+    }
+    .ipo-multiselect-btn .btn-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        margin-right: 8px;
+    }
+    .ipo-multiselect-menu {
+        position: absolute;
+        top: 100%;
+        left: 0;
+        z-index: 1050;
+        display: none;
+        float: left;
+        min-width: 250px;
+        max-width: 320px;
+        padding: 8px;
+        margin: 2px 0 0;
+        font-size: 13px;
+        text-align: left;
+        background-color: #fff;
+        border: 1px solid rgba(0,0,0,.15);
+        border-radius: 4px;
+        box-shadow: 0 6px 12px rgba(0,0,0,.175);
+    }
+    .ipo-multiselect-menu.show {
+        display: block;
+    }
+    .ipo-multiselect-search {
+        width: 100%;
+        padding: 4px 8px;
+        font-size: 12px;
+        border: 1px solid #ced4da;
+        border-radius: 3px;
+        margin-bottom: 6px;
+    }
+    .ipo-multiselect-actions {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 6px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid #e9ecef;
+    }
+    .ipo-multiselect-actions button {
+        background: none;
+        border: none;
+        color: #007bff;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        padding: 0 4px;
+    }
+    .ipo-multiselect-actions button:hover {
+        text-decoration: underline;
+    }
+    .ipo-multiselect-list {
+        max-height: 220px;
+        overflow-y: auto;
+        padding-left: 0;
+        margin-bottom: 0;
+        list-style: none;
+    }
+    .ipo-multiselect-item {
+        padding: 3px 6px;
+        border-radius: 3px;
+        display: flex;
+        align-items: center;
+        cursor: pointer;
+        user-select: none;
+        margin-bottom: 2px;
+    }
+    .ipo-multiselect-item:hover {
+        background-color: #f1f3f5;
+    }
+    .ipo-multiselect-item input[type="checkbox"] {
+        margin-right: 8px;
+        cursor: pointer;
+    }
+    .ipo-multiselect-item label {
+        margin-bottom: 0;
+        cursor: pointer;
+        font-weight: normal;
+        flex: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
 </style>
 {% endblock %}
 
 {% block body %}
 <div class="container-fluid fc positions-page">
     <div id="positionsToolbar" class="row align-items-center border-bottom positions-toolbar">
-        <div class="col-md-6 positions-toolbar-left">
+        <div class="col-md-5 positions-toolbar-left">
             <h3 class="positions-title">Positions</h3>
             <div class="d-inline-block positions-toggle" title="Filter IPOs by tallied status">
                 <select id="tallyFilterSelect" class="form-control-sm custom-select"
@@ -314,15 +597,45 @@
                     <option value="untallied" selected>Show Untallied</option>
                 </select>
             </div>
+            <!-- IPO Multi-select Filter Dropdown -->
+            <div class="d-inline-block positions-toggle ipo-multiselect-container" style="margin-left: 10px;">
+                <button type="button" class="ipo-multiselect-btn" id="ipoSelectDropdownBtn" title="Filter by IPO">
+                    <span class="btn-text" id="ipoSelectBtnText">All IPOs</span>
+                    <span class="fa fa-caret-down" style="color: #6c757d; font-size: 11px;"></span>
+                </button>
+                <div class="ipo-multiselect-menu" id="ipoSelectMenu">
+                    <input type="text" class="ipo-multiselect-search" id="ipoSearchInput" placeholder="Search IPOs..." autocomplete="off">
+                    <div class="ipo-multiselect-actions">
+                        <button type="button" id="ipoSelectAllBtn">Select All</button>
+                        <button type="button" id="ipoClearAllBtn">Clear All</button>
+                    </div>
+                    <ul class="ipo-multiselect-list" id="ipoMultiselectList">
+                        {% for ipo in ipos %}
+                        <li class="ipo-multiselect-item" data-name="{{ ipo.IPOName|lower }}">
+                            <input type="checkbox" class="ipo-filter-checkbox" id="ipo_cb_{{ forloop.counter }}" value="{{ ipo.IPOName }}" checked>
+                            <label for="ipo_cb_{{ forloop.counter }}" title="{{ ipo.IPOName }}">{{ ipo.IPOName }}</label>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
         </div>
-        <div class="col-md-6 positions-actions">
+        <div class="col-md-2 positions-toolbar-center">
+            <label title="Show or hide average rates (@ [avg])" class="custom-switch mb-0" style="cursor: pointer;">
+                <input type="checkbox" id="toggleAvgRateSwitch" checked>
+                <span class="custom-switch-track"></span>
+                <span class="font-weight-bold" style="font-size: 13px; font-weight: 700; white-space: nowrap; cursor: pointer; color: #212529;">
+                    Shares with average
+                </span>
+            </label>
+        </div>
+        <div class="col-md-5 positions-actions">
             <div class="fm d-inline-block positions-group-filter">
                 <label for="groupSelect" style="font-weight: bold; margin-right: 10px;">Active Group:</label>
                 <select id="groupSelect" class="form-control-sm custom-select" style="width: 250px;">
                     <option value="all" {% if not selected_group %}selected{% endif %}>All Groups</option>
                     {% for grp in groups %}
-                    <option value="{{ grp.id }}" {% if selected_group and selected_group.id==grp.id %}selected{% endif
-                        %}>{{ grp.GroupName }}</option>
+                    <option value="{{ grp.id }}" {% if selected_group and selected_group.id == grp.id %}selected{% endif %}>{{ grp.GroupName }}</option>
                     {% endfor %}
                 </select>
             </div>
@@ -337,7 +650,7 @@
     </div>
 
     <div id="emptyGroupsContainer" class="alert alert-info text-center mt-2"
-        style="display: {% if empty_groups %}block{% else %}none{% endif %};">
+        {% if not empty_groups %}style="display: none;"{% endif %}>
         <strong>No records found for:</strong> <span id="emptyGroupsList">{{ empty_groups|join:", " }}</span>
     </div>
 
@@ -353,8 +666,6 @@
     </div>
     {% endif %}
 </div>
-
-
 
 <!-- Share Modal -->
 <div class="modal fade" id="shareGroupModal" tabindex="-1" aria-labelledby="shareGroupModalLabel" aria-hidden="true">
@@ -440,15 +751,20 @@
         titleContainer.appendChild(timeDisplay);
         modalBody.appendChild(titleContainer);
 
+        const isAvgHidden = document.body.classList.contains('hide-avg-rate');
         const styleBlock = document.createElement('style');
         styleBlock.innerHTML = `
             #shareGroupModalBody th { position: static !important; }
             #shareGroupModalBody thead tr.header-row th { background-color: #f8f9fa; }
+            .hide-avg-rate .row-avg-wrapper { display: none !important; }
         `;
         modalBody.appendChild(styleBlock);
 
         const tablesContainer = document.createElement('div');
         tablesContainer.id = 'shareGroupModalTablesContainer';
+        if (isAvgHidden) {
+            tablesContainer.classList.add('hide-avg-rate');
+        }
         modalBody.appendChild(tablesContainer);
 
         let rows = [];
@@ -459,10 +775,22 @@
             rows = Array.from(tbody.querySelectorAll('tr'));
         }
 
+        const extractContent = (td) => {
+            if (!td) return '';
+            const clone = td.cloneNode(true);
+            const btn = clone.querySelector('button');
+            if (btn) btn.remove();
+            const a = clone.querySelector('a');
+            return a ? a.innerText.trim() : clone.innerHTML.trim();
+        };
+
         const extractText = (td) => {
             if (!td) return '';
-            const a = td.querySelector('a');
-            return a ? a.innerText.trim() : td.textContent.trim();
+            const clone = td.cloneNode(true);
+            const btn = clone.querySelector('button');
+            if (btn) btn.remove();
+            const a = clone.querySelector('a');
+            return a ? a.innerText.trim() : clone.textContent.trim();
         };
 
         const createTable = (title, headerHtml) => {
@@ -565,6 +893,12 @@
                 }
 
                 const ipoNameText = extractText(cells[1]);
+                // Filter by active selected IPOs: null means show all, array means show only those in array
+                const activeSelectedIpos = getSelectedIpos();
+                if (activeSelectedIpos !== null && !activeSelectedIpos.includes(ipoNameText)) {
+                    return;
+                }
+
                 let ipoName = ipoNameText;
                 if (isTallied) {
                     const tallySpan = cells[0].querySelector('.tally-ts-span');
@@ -657,10 +991,11 @@
                     extractText(cells[20]), extractText(cells[21])
                 ]);
 
-                let netShares = extractText(cells[cells.length - 2]) || '0';
+                let netShares = extractContent(cells[cells.length - 2]) || '0';
                 let netAmount = extractText(cells[cells.length - 1]) || '0';
 
-                let numShares = parseFloat(netShares.replace(/,/g, '')) || 0;
+                let rawSharesText = netShares.replace(/<[^>]*>/g, '').split('@')[0].trim();
+                let numShares = parseFloat(rawSharesText.replace(/,/g, '')) || 0;
                 let numAmount = parseFloat(netAmount.replace(/,/g, '')) || 0;
 
                 const isNetZero = numShares === 0 && numAmount === 0;
@@ -671,6 +1006,7 @@
                                         <td style="text-align:center; border:1px solid #000; background-color:${rowBgColor};">${netShares}</td>
                                         <td style="text-align:center; border:1px solid #000; background-color:${rowBgColor};">${netAmount}</td>`;
                     tbody.appendChild(trHTML);
+                    
                     totalNetAmount += numAmount;
                 }
             });
@@ -915,7 +1251,142 @@
         }
     });
 
+    // Helper function to get list of currently selected IPO names
+    // Returns: null (show all), [] (show none), or ['IPO1', 'IPO2'] (show selected)
+    function getSelectedIpos() {
+        var totalCheckboxes = $('.ipo-filter-checkbox').length;
+        var checkedBoxes = $('.ipo-filter-checkbox:checked');
+        
+        // If all are checked (or no checkboxes exist), show all IPOs
+        if (totalCheckboxes === 0 || checkedBoxes.length === totalCheckboxes) {
+            return null;
+        }
+        
+        // If none are checked, return empty array (show none)
+        if (checkedBoxes.length === 0) {
+            return [];
+        }
+        
+        var selected = [];
+        checkedBoxes.each(function () {
+            selected.push($(this).val());
+        });
+        return selected;
+    }
+
+    function updateIpoDropdownUI() {
+        var total = $('.ipo-filter-checkbox').length;
+        var checked = $('.ipo-filter-checkbox:checked').length;
+        var btnText = $('#ipoSelectBtnText');
+
+        if (checked === total || total === 0) {
+            btnText.text('All IPOs (' + total + ')');
+        } else if (checked === 0) {
+            btnText.text('None Selected (0)');
+        } else if (checked === 1) {
+            btnText.text($('.ipo-filter-checkbox:checked').val());
+        } else {
+            btnText.text(checked + ' IPOs Selected');
+        }
+    }
+
+    var isLoading = false;
+    var loadMoreGroups = null;
+
+    function checkAndFillScreen() {
+        var groupsContainer = $('#groupsContainer');
+        var hasNext = groupsContainer.attr('data-has-next') === 'true';
+        if (!hasNext || isLoading) {
+            return;
+        }
+
+        // Count how many group tables are currently visible
+        var visibleSections = $('.group-section:visible, .group-subtable-wrapper:visible').length;
+
+        // Trigger loadMore if visible sections < 3, OR document doesn't scroll past viewport
+        var isShortPage = $(document).height() <= $(window).height() + 350;
+        if (visibleSections < 3 || isShortPage) {
+            loadMoreGroups();
+        }
+    }
+
+    function redrawAllGroupTables() {
+        $('table[id^="mainboardBillingTable_"], table[id^="smeBillingTable_"]').each(function () {
+            if ($.fn.DataTable.isDataTable(this)) {
+                $(this).DataTable().draw();
+            }
+        });
+        setTimeout(checkAndFillScreen, 200);
+    }
+
     $(document).ready(function () {
+        updateIpoDropdownUI();
+
+        // Toggle dropdown menu
+        $('#ipoSelectDropdownBtn').on('click', function (e) {
+            e.stopPropagation();
+            $('#ipoSelectMenu').toggleClass('show');
+            if ($('#ipoSelectMenu').hasClass('show')) {
+                $('#ipoSearchInput').focus();
+            }
+        });
+
+        // Close dropdown when clicking outside
+        $(document).on('click', function (e) {
+            if (!$(e.target).closest('.ipo-multiselect-container').length) {
+                $('#ipoSelectMenu').removeClass('show');
+            }
+        });
+
+        // Prevent closing dropdown when clicking inside it
+        $('#ipoSelectMenu').on('click', function (e) {
+            e.stopPropagation();
+        });
+
+        // Quick Search within IPO list
+        $('#ipoSearchInput').on('keyup input', function () {
+            var filter = $(this).val().toLowerCase().trim();
+            $('#ipoMultiselectList li').each(function () {
+                var name = $(this).attr('data-name') || '';
+                if (name.indexOf(filter) > -1) {
+                    $(this).show();
+                } else {
+                    $(this).hide();
+                }
+            });
+        });
+
+        // Select All button
+        $('#ipoSelectAllBtn').on('click', function () {
+            // Check visible items if search is active, or all items
+            var searchActive = $('#ipoSearchInput').val().trim().length > 0;
+            if (searchActive) {
+                $('#ipoMultiselectList li:visible .ipo-filter-checkbox').prop('checked', true);
+            } else {
+                $('.ipo-filter-checkbox').prop('checked', true);
+            }
+            updateIpoDropdownUI();
+            redrawAllGroupTables();
+        });
+
+        // Clear All button
+        $('#ipoClearAllBtn').on('click', function () {
+            var searchActive = $('#ipoSearchInput').val().trim().length > 0;
+            if (searchActive) {
+                $('#ipoMultiselectList li:visible .ipo-filter-checkbox').prop('checked', false);
+            } else {
+                $('.ipo-filter-checkbox').prop('checked', false);
+            }
+            updateIpoDropdownUI();
+            redrawAllGroupTables();
+        });
+
+        // Checkbox change event
+        $(document).on('change', '.ipo-filter-checkbox', function () {
+            updateIpoDropdownUI();
+            redrawAllGroupTables();
+        });
+
         var savedTallyFilter = localStorage.getItem('tallyFilterIpos');
         if (savedTallyFilter) {
             $('#tallyFilterSelect').val(savedTallyFilter);
@@ -923,6 +1394,28 @@
 
         $('#tallyFilterSelect').on('change', function () {
             localStorage.setItem('tallyFilterIpos', $(this).val());
+            redrawAllGroupTables();
+        });
+
+        // Initialize and handle Show Avg toggle state
+        var savedShowAvg = localStorage.getItem('positions_show_avg');
+        if (savedShowAvg === 'false') {
+            $('#toggleAvgRateSwitch').prop('checked', false);
+            $('body').addClass('hide-avg-rate');
+        } else {
+            $('#toggleAvgRateSwitch').prop('checked', true);
+            $('body').removeClass('hide-avg-rate');
+        }
+
+        $('#toggleAvgRateSwitch').on('change', function () {
+            var isChecked = $(this).is(':checked');
+            if (isChecked) {
+                $('body').removeClass('hide-avg-rate');
+                localStorage.setItem('positions_show_avg', 'true');
+            } else {
+                $('body').addClass('hide-avg-rate');
+                localStorage.setItem('positions_show_avg', 'false');
+            }
         });
 
         $(document).on('change', '.ipo-archive-checkbox', function () {
@@ -1006,6 +1499,9 @@
         jQuery.extend(jQuery.fn.dataTableExt.oSort, {
             "num-html-pre": function (a) {
                 var x = String(a).replace(/<[\s\S]*?>/g, "").trim();
+                if (x.indexOf('@') !== -1) {
+                    x = x.split('@')[0].trim();
+                }
                 var numStr = x.replace(/[^\d\.-]/g, '');
                 if (numStr === '' || numStr === '-' || numStr === '.') {
                     return x.toLowerCase();
@@ -1025,6 +1521,38 @@
                 return $('input', td).prop('checked') ? '1' : '0';
             });
         }
+
+        // Register global search filter once for all group billing tables
+        $.fn.dataTable.ext.search.push(
+            function (settings, data, dataIndex, rowData, counter) {
+                var tableId = settings.nTable.id || '';
+                if (!tableId.startsWith('mainboardBillingTable_') && !tableId.startsWith('smeBillingTable_')) {
+                    return true;
+                }
+                var tr = $(settings.aoData[dataIndex].nTr);
+                
+                // 1. Tally filter
+                var tallyFilter = $('#tallyFilterSelect').val();
+                var isArchived = tr.hasClass('archived-ipo');
+                if (tallyFilter === 'tallied' && !isArchived) {
+                    return false;
+                }
+                if (tallyFilter === 'untallied' && isArchived) {
+                    return false;
+                }
+
+                // 2. IPO Multi-select filter: null = all, array = check membership
+                var selectedIpos = getSelectedIpos();
+                if (selectedIpos !== null) {
+                    var ipoName = tr.find('th:eq(1) a, td:eq(1) a').text().trim() || tr.attr('data-ipo-name') || '';
+                    if (!selectedIpos.includes(ipoName)) {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+        );
 
         function initDataTable(tableId) {
             var table = $('#' + tableId);
@@ -1056,35 +1584,48 @@
                     { "type": 'num-html', "targets": '_all' }
                 ],
                 initComplete: function () {
-                    var api = this.api();
-
-                    $.fn.dataTable.ext.search.push(
-                        function (settings, data, dataIndex, rowData, counter) {
-                            if (settings.nTable.id !== tableId) return true;
-                            var tr = $(settings.aoData[dataIndex].nTr);
-                            var tallyFilter = $('#tallyFilterSelect').val();
-                            var isArchived = tr.hasClass('archived-ipo');
-                            if (tallyFilter === 'tallied' && !isArchived) {
-                                return false;
-                            }
-                            if (tallyFilter === 'untallied' && isArchived) {
-                                return false;
-                            }
-                            return true;
-                        }
-                    );
-
-                    api.draw();
-
-                    $('#tallyFilterSelect').on('change', function () {
-                        api.draw();
-                    });
+                    this.api().draw();
                 }
             });
 
+            function updateGroupVisibility() {
+                var visibleCount = dt.rows({ search: 'applied' }).count();
+                var wrapper = table.closest('.group-subtable-wrapper');
+                if (wrapper.length === 0) {
+                    wrapper = table.parent();
+                }
+                var groupSection = wrapper.closest('.group-section');
+
+                if (visibleCount === 0) {
+                    wrapper.hide();
+                } else {
+                    wrapper.show();
+                }
+
+                // If all subtable wrappers in this group are hidden, hide the entire group section
+                if (groupSection.length > 0) {
+                    var anySubtableVisible = groupSection.find('.group-subtable-wrapper').filter(function () {
+                        return $(this).css('display') !== 'none';
+                    }).length > 0;
+
+                    if (anySubtableVisible) {
+                        groupSection.show();
+                    } else {
+                        groupSection.hide();
+                    }
+                }
+            }
+
             syncFrozenColumnOffset();
-            dt.on('draw.dt column-sizing.dt', syncFrozenColumnOffset);
+            dt.on('draw.dt column-sizing.dt', function () {
+                syncFrozenColumnOffset();
+                updateGroupVisibility();
+            });
             $(window).on('resize.frozenColumns-' + tableId, syncFrozenColumnOffset);
+
+            // Immediately run draw & updateGroupVisibility so newly loaded tables auto-hide
+            dt.draw();
+            updateGroupVisibility();
         }
 
         $('table[id^="mainboardBillingTable_"], table[id^="smeBillingTable_"]').each(function () {
@@ -1095,8 +1636,6 @@
         });
 
         // Infinite Scroll Pagination logic (AJAX)
-        var isLoading = false;
-
         $(window).scroll(function () {
             var hasNext = $('#groupsContainer').attr('data-has-next') === 'true';
 
@@ -1110,7 +1649,7 @@
             }
         });
 
-        function loadMoreGroups() {
+        loadMoreGroups = function () {
             var offset = $('#groupsContainer').attr('data-offset');
             isLoading = true;
             $('#loadMoreContainer').show();
@@ -1136,9 +1675,6 @@
                                 initDataTable(id);
                             }
                         });
-
-                        // DataTables filtering will automatically hide archived rows based on the dropdown state
-                        // because initDataTable calls api.draw() immediately.
 
                         // Update empty groups alert
                         if (response.empty_groups && response.empty_groups.length > 0) {
@@ -1169,9 +1705,15 @@
                 complete: function () {
                     isLoading = false;
                     $('#loadMoreContainer').hide();
+                    // If the page is still short after loading, keep fetching until screen is filled
+                    setTimeout(checkAndFillScreen, 150);
                 }
             });
-        }
+        };
+
+        // Check on initial load in case the initial batch doesn't fill the screen or filter is active
+        setTimeout(checkAndFillScreen, 300);
     });
 </script>
+{% include 'partials/count_allotment_tooltip.html' %}
 {% endblock %}

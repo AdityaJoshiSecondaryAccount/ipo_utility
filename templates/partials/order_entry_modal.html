@@ -1,0 +1,4 @@
+{# Only the BUY / SELL order form, fetched by the Trades page for its pop-up: /<ipo>/BUY?modal=1&group=<name> #}
+<div class="oe-modal-content" data-ipo-name="{{ IPOName }}" data-side="{{ side }}">
+    {% include 'partials/order_entry_form.html' %}
+</div>

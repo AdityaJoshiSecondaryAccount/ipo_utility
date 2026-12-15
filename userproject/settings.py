@@ -11,20 +11,60 @@ https://docs.djangoproject.com/en/3.0/ref/settings/
 """
 
 import os
-import pymysql
+import sys
+from dotenv import load_dotenv
+# import pymysql
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env'))
-except ImportError:
-    pass
-
-pymysql.version_info = (1, 4, 6, 'final', 0)
-pymysql.install_as_MySQLdb()
+# pymysql.version_info = (1, 4, 6, 'final', 0)
+# pymysql.install_as_MySQLdb()
 
 
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# ==============================================================================
+# LOAD .ENV & EXECUTION MODE CONFIGURATION
+# ==============================================================================
+
+# Load environment variables from .env file
+load_dotenv(os.path.join(BASE_DIR, '.env'))
+load_dotenv(os.path.join(BASE_DIR, 'WAB_Interaface', '.env'))
+
+# Execution mode: True if compiled with PyInstaller (frozen), False for standard Web Server
+IS_EXE = getattr(sys, 'frozen', False) or os.getenv('IS_EXE', '').strip().lower() in ('true', '1')
+IS_WEB = not IS_EXE
+
+if IS_EXE:
+    print("\n" + "=" * 50)
+    print("  [MODE] RUNNING IN DESKTOP EXE MODE")
+    print("=" * 50 + "\n")
+else:
+    print("\n" + "=" * 50)
+    print("  [MODE] RUNNING IN WEB APPLICATION MODE")
+    print("=" * 50 + "\n")
+
+
+# Template context processor so HTML templates can use {% if IS_EXE %} and {% if IS_WEB %}
+def app_mode_processor(request):
+    return {
+        'IS_EXE': IS_EXE,
+        'IS_WEB': IS_WEB,
+    }
+
+# !!!!!!! ---------------------- !!!!!!!
+# Python 3.14+ compatibility patch for Django BaseContext.__copy__
+try:
+    from django.template.context import BaseContext
+    def _patched_basecontext_copy(self):
+        duplicate = self.__class__.__new__(self.__class__)
+        duplicate.__dict__.update(self.__dict__)
+        duplicate.dicts = self.dicts[:]
+        return duplicate
+    BaseContext.__copy__ = _patched_basecontext_copy
+except Exception:
+    pass
+# !!!!!!! ---------------------- !!!!!!!
+
 
 os.environ["OMP_NUM_THREADS"] = "1"
 
@@ -35,10 +75,12 @@ os.environ["OMP_NUM_THREADS"] = "1"
 SECRET_KEY = '+w2t1e^5j(dc$6hp$z8q%j&u@()wo327xxiq@bd%z7*v27_hx%'
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# DEBUG stays on by default (unchanged behaviour). On the public server set DJANGO_DEBUG=false in the
+# environment / .env: with DEBUG on, every error and every unknown URL shows Django's debug page to the
+# visitor (URL list, code, and the names of the settings).
+DEBUG = os.getenv('DJANGO_DEBUG', 'true').strip().lower() not in ('false', '0', 'no', 'off')
 # Allow all the hosts
-# ALLOWED_HOSTS = ['*']
-ALLOWED_HOSTS = ['*', 'hostinger.ipoutility.in']
+ALLOWED_HOSTS = ['*']
 
 
 # Application definition
@@ -55,9 +97,16 @@ INSTALLED_APPS = [
     'django_extensions',
     'rest_framework',
     'home',
-    'pwa',
-    'whatsapp.apps.WhatsAppConfig',
+    'whatsapp',
 ]
+
+# Web-only applications (e.g. Progressive Web App) - only load if installed
+if IS_WEB:
+    try:
+        import pwa
+        INSTALLED_APPS.append('pwa')
+    except ImportError:
+        pass
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
@@ -67,9 +116,46 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'whitenoise.middleware.WhiteNoiseMiddleware',
     'home.middleware.SessionExpiryMiddleware',
+    'home.middleware.UnknownIpoAs404Middleware',
 ]
+
+# Web-only: compress responses (the Order / Order Detail pages are ~250-280 KB of HTML).
+# Placed right after SecurityMiddleware so it wraps everything below it.
+if IS_WEB:
+    MIDDLEWARE.insert(1, 'django.middleware.gzip.GZipMiddleware')
+
+# Web-only middleware (WhiteNoise for serving production static assets) - only load if installed
+if IS_WEB:
+    try:
+        import whitenoise
+        MIDDLEWARE.insert(
+            MIDDLEWARE.index('home.middleware.SessionExpiryMiddleware'),
+            'whitenoise.middleware.WhiteNoiseMiddleware'
+        )
+    except ImportError:
+        pass
+
+# ------------------------------------------------------------------------------
+# HTTPS hardening for the public website - OFF unless IPO_HTTPS_ONLY=1 is set on the server.
+# It must stay off for local runs, tests and the desktop EXE: they use plain http://127.0.0.1, and a
+# "Secure" cookie is never sent over http, so nobody could log in.
+# When on:
+#   - the session and CSRF cookies are flagged Secure (only sent over https);
+#   - browsers are told to always use https for this site (HSTS, one year);
+#   - Django trusts the proxy's "X-Forwarded-Proto: https" header, so request.build_absolute_uri()
+#     (share links) gives https:// links instead of http://  -> the proxy (nginx / Cloudflare) MUST
+#     set that header and must not pass a client-supplied one through;
+#   - logged-in pages are sent with "Cache-Control: no-store, private" so a shared cache or the back
+#     button after logout cannot show another person's figures (home.middleware.NoStoreMiddleware).
+# ------------------------------------------------------------------------------
+IPO_HTTPS_ONLY = IS_WEB and os.getenv('IPO_HTTPS_ONLY', '').strip().lower() in ('1', 'true', 'yes', 'on')
+if IPO_HTTPS_ONLY:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    MIDDLEWARE.append('home.middleware.NoStoreMiddleware')
 
 SESSION_COOKIE_AGE = 86400
 
@@ -79,15 +165,25 @@ SESSION_ENGINE = 'django.contrib.sessions.backends.db'
 
 ROOT_URLCONF = 'userproject.urls'
 
-CSRF_TRUSTED_ORIGINS = [
-    "https://ipoutility.in",
+# CSRF Trusted Origins
+if IS_WEB:
+    CSRF_TRUSTED_ORIGINS = [
+        "https://ipoutility.in",
+        "https://www.ipoutility.in",
+        # The test copy of the site. Without it every login / form post there is refused with
+        # "CSRF verification failed", because a site is only trusted under the names listed here.
+        "https://testapp.ipoutility.in",
+    ]
+else:
+    CSRF_TRUSTED_ORIGINS = [
+      "https://ipoutility.in",
     "https://www.ipoutility.in",
     "https://hostinger.ipoutility.in",
     "https://tweet-collage-barman.ngrok-free.dev",
     "https://*.ngrok-free.dev",
     "https://*.ngrok-free.app",
     "https://*.ngrok.io",
-]
+    ]
 
 TEMPLATES = [
     {
@@ -101,6 +197,7 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'home.views.expiry_date_processor',
+                'userproject.settings.app_mode_processor',
             ],
         },
     },
@@ -108,44 +205,72 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'userproject.wsgi.application'
 
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
+# ==============================================================================
+# DATABASE CONFIGURATION (Conditional on IS_EXE / IS_WEB)
+# ==============================================================================
+if IS_EXE:
+    # Desktop encrypted database (SQLCipher / SQLite)
+    external_db_path = os.getenv('DJANGO_DB_PATH')
+    if external_db_path:
+        print(f"Using external DB path: {external_db_path}")
+        db_name = external_db_path
+    else:
+        # Check if running as a PyInstaller OneFile exe
+        if getattr(sys, 'frozen', False):
+            # If frozen, use the directory of the executable for the database
+            application_path = os.path.dirname(sys.executable)
+            db_name = os.path.join(application_path, 'db.sqlite3')
+        else:
+            # Otherwise use the project directory
+            db_name = os.path.join(BASE_DIR, 'db.sqlite3')
 
-# Database
-# https://docs.djangoproject.com/en/3.0/ref/settings/#databases
-
-
-# Oci Database
-
-# DATABASES = {
-#     'default': {
-#         'ENGINE': 'django.db.backends.mysql',
-#         'NAME': 'ipoutility',
-#         'USER': 'ipoutility',
-#         'PASSWORD': 'Devam123321!',
-#         'HOST': '141.148.204.115',  # Or your MySQL server's host address
-#         'PORT': '3306',       # MySQL default port is 3306
-#     }
-# }
-
-#Hostinger Database
-# DATABASES = {
-#     'default': {
-#         'ENGINE': 'django.db.backends.mysql',
-#         'NAME': 'IPOutility',
-#         'USER': 'hostingerdb',
-#         'PASSWORD': 'Hostingerdb@1234',
-#         'HOST': '46.202.162.106',  # Or your MySQL server's host address
-#         'PORT': '3306',       # MySQL default port is 3306
-#     }
-# }
-
-DATABASES = {
-    'default':{
-        'ENGINE':'django.db.backends.sqlite3',
-        'NAME':os.path.join(BASE_DIR,'db.sqlite3')
+    DATABASES = {
+        'default': {
+            'ENGINE': 'userproject.db_backend',
+            'NAME': db_name,
+            'PASSWORD': 'Devam123321!',
+        }
     }
-}
+else:
+    # Web centralized database (Hostinger / MySQL) with SQLite fallback
+    has_mysql = False
+    try:
+        import pymysql
+        pymysql.version_info = (1, 4, 6, 'final', 0)
+        pymysql.install_as_MySQLdb()
+        has_mysql = True
+    except ImportError:
+        try:
+            import MySQLdb
+            has_mysql = True
+        except ImportError:
+            has_mysql = False
+
+    db_engine = os.getenv('DB_ENGINE', '').strip().lower()
+    if db_engine == 'sqlite' or not has_mysql:
+        DATABASES = {
+            'default': {
+                'ENGINE': 'userproject.db_backend',
+                'NAME': os.path.join(BASE_DIR, 'db.sqlite3'),
+                'PASSWORD': 'Devam123321!',
+            }
+        }
+    else:
+        DATABASES = {
+            'default': {
+                'ENGINE': 'django.db.backends.mysql',
+                'NAME': os.getenv('DB_NAME', 'IPOutility'),
+                'USER': os.getenv('DB_USER', 'hostingerdb'),
+                'PASSWORD': os.getenv('DB_PASSWORD', 'Hostingerdb@1234'),
+                'HOST': os.getenv('DB_HOST', '46.202.162.106'),
+                'PORT': os.getenv('DB_PORT', '3306'),
+                # Reuse the connection between requests instead of reconnecting to the remote
+                # MySQL host every time (override with DB_CONN_MAX_AGE; 0 = old behaviour).
+                'CONN_MAX_AGE': int(os.getenv('DB_CONN_MAX_AGE', '60')),
+            }
+        }
+
 
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -181,16 +306,23 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/3.0/howto/static-files/
 
+# @login_required sends anonymous visitors here (the default /accounts/login/ does not exist)
+LOGIN_URL = '/login'
+
 STATIC_URL = '/static/'
-STATIC_ROOT = "/home/ubuntu/ipoutility-website/static/"
+STATICFILES_DIRS = [
+    os.path.join(BASE_DIR, "static")
+]
+
+if IS_WEB:
+    STATIC_ROOT = os.getenv("STATIC_ROOT", "/home/ubuntu/ipoutility-website/static/")
+    try:
+        import whitenoise
+        STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+    except ImportError:
+        pass
+
 AUTH_USER_MODEL = "home.CustomUser"
-
-STATIC_DIR = os.path.join(BASE_DIR, "static")
-if os.path.normpath(STATIC_DIR) != os.path.normpath(STATIC_ROOT):
-    STATICFILES_DIRS = [
-        STATIC_DIR
-    ]
-
 
 # DATA_UPLOAD_MAX_MEMORY_SIZE = 2000485760
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 1000000
@@ -205,43 +337,54 @@ MESSAGE_TAGS = {
     messages.ERROR: 'alert-danger',
 }
 
-PWA_APP_NAME = 'IPO Utility'
-PWA_APP_DESCRIPTION = 'IPO Utility Web App'
-PWA_APP_THEME_COLOR = '#686868'
-PWA_APP_BACKGROUND_COLOR = '#ffffff'
-PWA_APP_DISPLAY = 'standalone'
-PWA_APP_SCOPE = '/'
-PWA_APP_ORIENTATION = 'any'
-PWA_APP_START_URL = '/'
-PWA_APP_STATUS_BAR_COLOR = 'default'
-PWA_APP_ICONS = [
-    {'src': '/static/image/pwa_icon_192.png', 'sizes': '192x192', 'purpose': 'any maskable'},
-    {'src': '/static/image/pwa_icon_512.png', 'sizes': '512x512', 'purpose': 'any maskable'},
-]
-PWA_APP_ICONS_APPLE = [
-    {'src': '/static/image/pwa_icon_192.png', 'sizes': '192x192'},
-    {'src': '/static/image/pwa_icon_512.png', 'sizes': '512x512'},
-]
-PWA_APP_SPLASH_SCREEN = [
-    {'src': '/static/image/pwa_icon_512.png', 'media': '(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)'},
-    {'src': '/static/image/pwa_icon_512.png', 'media': '(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)'},
-    {'src': '/static/image/pwa_icon_512.png', 'media': '(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2)'},
-]
-PWA_APP_DIR = 'ltr'
-PWA_APP_LANG = 'en-US'
+# Progressive Web App Configuration (Web only)
+if IS_WEB:
+    PWA_APP_NAME = 'IPO Utility'
+    PWA_APP_DESCRIPTION = 'IPO Utility Web App'
+    PWA_APP_THEME_COLOR = '#686868'
+    PWA_APP_BACKGROUND_COLOR = '#ffffff'
+    PWA_APP_DISPLAY = 'standalone'
+    PWA_APP_SCOPE = '/'
+    PWA_APP_ORIENTATION = 'any'
+    PWA_APP_START_URL = '/'
+    PWA_APP_STATUS_BAR_COLOR = 'default'
+    PWA_APP_ICONS = [
+        {'src': '/static/image/pwa_icon_192.png', 'sizes': '192x192', 'purpose': 'any maskable'},
+        {'src': '/static/image/pwa_icon_512.png', 'sizes': '512x512', 'purpose': 'any maskable'},
+    ]
+    PWA_APP_ICONS_APPLE = [
+        {'src': '/static/image/pwa_icon_192.png', 'sizes': '192x192'},
+        {'src': '/static/image/pwa_icon_512.png', 'sizes': '512x512'},
+    ]
+    PWA_APP_SPLASH_SCREEN = [
+        {'src': '/static/image/pwa_icon_512.png', 'media': '(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)'},
+        {'src': '/static/image/pwa_icon_512.png', 'media': '(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)'},
+        {'src': '/static/image/pwa_icon_512.png', 'media': '(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2)'},
+    ]
+    PWA_APP_DIR = 'ltr'
+    PWA_APP_LANG = 'en-US'
 
-# Meta WhatsApp Cloud API configuration. Keep credentials in the environment.
-WHATSAPP_API_VERSION = os.environ.get('WHATSAPP_API_VERSION', 'v21.0')
-WHATSAPP_ACCESS_TOKEN = os.environ.get('WHATSAPP_ACCESS_TOKEN', 'EAARwZCKnack4BSWdUyaMxAnN0EzBEXHYfBBUI2ZB2ZBF4oF6TBcLx4XetVTqMpIYGYyYuZBJ9VtkGZAQrWW5WcVPMVHbaioujlwwwfTl4mqZBOdcrxfiNhHhGBqZBQIuADCOS9VmNlCYFVDfsW7sZAQZC4NLOctBDAfLBt2ewcYCcnXIk6MFBIvyxU9G7OeQlcb9vHQZDZD')
-WHATSAPP_PHONE_NUMBER_ID = os.environ.get('WHATSAPP_PHONE_NUMBER_ID', '1287337667797572')
-WHATSAPP_WEBHOOK_VERIFY_TOKEN = os.environ.get('WHATSAPP_WEBHOOK_VERIFY_TOKEN', 'ADwealth_WA_Webhook_2026')
+for _wa_origin in (
+    'http://localhost:8000',
+    'http://127.0.0.1:8000',
+    'https://tweet-collage-barman.ngrok-free.dev',
+    'https://*.ngrok-free.app',
+    'https://*.ngrok-free.dev',
+    'https://hostinger.ipoutility.in',
+):
+    if _wa_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_wa_origin)
+
+# Meta WhatsApp Cloud API configuration (loaded from .env / WAB_Interaface/.env)
+WHATSAPP_API_VERSION = os.environ.get('WHATSAPP_API_VERSION', 'v25.0')
+WHATSAPP_ACCESS_TOKEN = os.environ.get('WHATSAPP_ACCESS_TOKEN', '')
+WHATSAPP_PHONE_NUMBER_ID = os.environ.get('WHATSAPP_PHONE_NUMBER_ID', '')
+WHATSAPP_WEBHOOK_VERIFY_TOKEN = os.environ.get('WHATSAPP_WEBHOOK_VERIFY_TOKEN', '')
 WHATSAPP_APP_SECRET = os.environ.get('WHATSAPP_APP_SECRET', '')
+WHATSAPP_FLOW_ID = os.environ.get('WHATSAPP_FLOW_ID', '')
+WHATSAPP_FLOW_MODE = os.environ.get('WHATSAPP_FLOW_MODE', 'draft')
 WHATSAPP_FLOW_PRIVATE_KEY_PATH = os.environ.get(
     'WHATSAPP_FLOW_PRIVATE_KEY_PATH',
     os.path.join(BASE_DIR, 'whatsapp', 'flow_keys', 'private.pem')
 )
 WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE = os.environ.get('WHATSAPP_FLOW_PRIVATE_KEY_PASSPHRASE', None)
-
-# WHATSAPP_API_VERSION = 'v21.0'
-# WHATSAPP_ACCESS_TOKEN = 'EAARwZCKnack4BSWdUyaMxAnN0EzBEXHYfBBUI2ZB2ZBF4oF6TBcLx4XetVTqMpIYGYyYuZBJ9VtkGZAQrWW5WcVPMVHbaioujlwwwfTl4mqZBOdcrxfiNhHhGBqZBQIuADCOS9VmNlCYFVDfsW7sZAQZC4NLOctBDAfLBt2ewcYCcnXIk6MFBIvyxU9G7OeQlcb9vHQZDZD'
-# WHATSAPP_PHONE_NUMBER_ID = '1287337667797572'

@@ -1,0 +1,31 @@
+# ==========================================
+# ACTIVE: ADwealth Working Account (+91 99240 29092)
+# ==========================================
+WHATSAPP_ACCESS_TOKEN=
+WHATSAPP_PHONE_NUMBER_ID=
+WHATSAPP_BUSINESS_ACCOUNT_ID=
+WHATSAPP_WEBHOOK_VERIFY_TOKEN=
+WHATSAPP_APP_ID=
+WHATSAPP_APP_SECRET=""
+WHATSAPP_API_VERSION=v25.0
+WHATSAPP_FLOW_ID=
+WHATSAPP_FLOW_MODE=draft
+
+# ==========================================
+# PENDING COEXISTENCE: IPO Utility Account (+91 97278 88653)
+# App ID: 1808436580366942 | Business Portfolio: IPO Utility (1462677382669070)
+# ==========================================
+# WHATSAPP_ACCESS_TOKEN_IPO_UTILITY=
+# WHATSAPP_PHONE_NUMBER_ID_IPO_UTILITY=
+# WHATSAPP_BUSINESS_ACCOUNT_ID_IPO_UTILITY=
+
+# Routing
+EXISTING_DJANGO_WEBHOOK_URL="https://hostinger.ipoutility.in/whatsapp/webhook/"
+
+# Database (set in .env; overridden when IPO_LOCAL_DB=1)
+DATABASE_URL=mysql+aiomysql://USER:PASSWORD@HOST:3306/DB_NAME
+DB_NAME=IPOutility
+DB_USER=
+DB_PASSWORD=
+DB_HOST=
+DB_PORT=3306

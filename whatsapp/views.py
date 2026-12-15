@@ -26,6 +26,7 @@ from .client import (
     send_document_message,
     send_order_confirmation,
     send_text_message,
+    send_ipo_flow_to_user,
     upload_media,
     _log_outbound_to_fastapi,
 )
@@ -125,13 +126,24 @@ def _send_order(request, ipo_id, order_type):
     ipo = get_object_or_404(CurrentIpoName, id=ipo_id, user=request.user)
     details = _order_details(request.POST)
     
-    remark_tags = request.POST.get("remark_tags", "").strip()
+    remark_tags_raw = request.POST.get("remark_tags", "").strip()
+    tag_list = []
+    if remark_tags_raw:
+        try:
+            import json
+            parsed = json.loads(remark_tags_raw)
+            if isinstance(parsed, list):
+                tag_list = [str(t).strip() for t in parsed if str(t).strip()]
+            elif isinstance(parsed, str) and parsed.strip():
+                tag_list = [parsed.strip()]
+        except Exception:
+            tag_list = [remark_tags_raw]
+
     remark_text = request.POST.get("remark_text", "").strip()
-    remark_parts = [r for r in (remark_tags, remark_text) if r]
+    remark_parts = tag_list + ([remark_text] if remark_text else [])
+    combined_remark = ", ".join(remark_parts) if remark_parts else ""
     
-    full_remark = "📝 Remarks: None"
-    if remark_parts:
-        full_remark = "📝 Remarks: " + " ".join(remark_parts)
+    full_remark = f"📝 Remarks: {combined_remark}" if combined_remark else "📝 Remarks: None"
             
     if all(" - None" in d for d in details):
         messages.error(request, "Order placed successfully, but WhatsApp order details were empty.")
@@ -188,7 +200,8 @@ def _send_order(request, ipo_id, order_type):
         options_str = "*Options*- " + " | ".join(opt_parts)
 
     # Dynamic template name from UI (if sent), otherwise default
-    template_name = request.POST.get("whatsapp_template", "ipo_order")
+    # template_name = request.POST.get("whatsapp_template", "ipo_order")
+    template_name = request.POST.get("whatsapp_template", "final_template")
 
     try:
         from .client import send_grouped_order_confirmation
@@ -202,8 +215,9 @@ def _send_order(request, ipo_id, order_type):
             subject_str=subject_str,
             premium_str=premium_str,
             options_str=options_str,
-            remark_text=remark_text,
-            template_name=template_name
+            remark_text=combined_remark,
+            template_name=template_name,
+            broker_id=getattr(request.user, "id", None)
         )
         response_data = response.json() if response.content else {}
     except requests.RequestException as exc:
@@ -250,17 +264,15 @@ def send_sell_order(request, ipo_id):
 
 
 def _verify_webhook_signature(request):
-    """Validates X-Hub-Signature-256 header if WHATSAPP_APP_SECRET is configured."""
+    """Validates X-Hub-Signature-256 header against WHATSAPP_APP_SECRET (fails closed if unset)."""
     app_secret = getattr(settings, "WHATSAPP_APP_SECRET", "")
     if not app_secret:
-        return True
+        print("[WA Webhook Signature Warning] WHATSAPP_APP_SECRET is not configured; rejecting request.")
+        return False
 
     header_sig = request.headers.get("X-Hub-Signature-256", "") or request.META.get("HTTP_X_HUB_SIGNATURE_256", "")
-    if not header_sig:
-        return True
-
-    if not header_sig.startswith("sha256="):
-        return True
+    if not header_sig or not header_sig.startswith("sha256="):
+        return False
 
     expected_sig = "sha256=" + hmac.new(
         app_secret.strip().encode("utf-8"),
@@ -270,8 +282,8 @@ def _verify_webhook_signature(request):
 
     is_valid = hmac.compare_digest(header_sig, expected_sig)
     if not is_valid:
-        print(f"[WA Webhook Signature Warning] Mismatch (received {header_sig}). Continuing anyway so testing is not blocked.")
-    return True
+        print(f"[WA Webhook Signature Warning] Rejected invalid signature (received {header_sig}).")
+    return is_valid
 
 
 def _extract_button_payload(msg):
@@ -295,8 +307,11 @@ def _extract_button_payload(msg):
     return (payload or "").strip(), (text or "").strip()
 
 
-def _is_ipo_flow_action(msg_type, text):
-    if msg_type == "text" and text and text.strip().upper() == "IPO":
+def _is_ipo_flow_action(msg_type, text, payload=""):
+    clean_text = (text or "").strip().upper()
+    clean_payload = (payload or "").strip().upper()
+    triggers = ("IPO", "FLOW", "APPLY", "PLACE ORDER", "APPLY IPO", "BUY IPO")
+    if clean_text in triggers or clean_payload in triggers:
         return True
     return False
 
@@ -305,7 +320,7 @@ def _is_view_orders_action(msg_type, payload, text):
     if msg_type in ("button", "interactive"):
         return True
 
-    targets = ["view_orders", "view your orders", "view orders", "view_order", "my_orders", "orders", "order", "view"]
+    targets = ["view_orders", "view your orders", "view orders", "view_order", "my_orders", "orders", "order", "view", "status", "history"]
     payload_lower = (payload or "").lower()
     text_lower = (text or "").lower()
 
@@ -387,6 +402,21 @@ def webhook(request):
 
                     print(f"[WA Webhook] Message received from {sender_raw} ({sender_clean}) | type='{msg_type}' | payload='{payload}' | text='{text}'")
 
+                    # 1. Check if customer triggered IPO Flow
+                    if _is_ipo_flow_action(msg_type, text, payload):
+                        print(f"[WA Webhook] Triggered IPO Flow for {sender_raw} ({sender_clean}). Sending Flow...")
+                        try:
+                            # Resolve matching broker from customer's group
+                            sender_groups = get_groups_by_phone(sender_clean)
+                            matched_broker_id = sender_groups.first().user_id if sender_groups.exists() else None
+                            flow_res = send_ipo_flow_to_user(sender_raw, broker_id=matched_broker_id)
+                            print(f"[WA Webhook Flow Sent]: status={flow_res.status_code}, response={getattr(flow_res, 'text', '')}")
+                        except Exception as e:
+                            print(f"[WA Webhook Error] Failed to send IPO Flow: {e}")
+                            traceback.print_exc()
+                        continue
+
+                    # 2. Check if customer triggered View Orders action
                     if not _is_view_orders_action(msg_type, payload, text):
                         print(f"[WA Webhook] Message is not a button click or orders action.")
                         continue
@@ -426,18 +456,28 @@ def webhook(request):
 
                     # Order Retrieval scoped to specific IPO
                     if ipo_id:
-                        orders = get_orders_for_groups(groups, ipo_id=ipo_id)
+                        orders_pool = get_orders_for_groups(groups, ipo_id=ipo_id)
                         target_ipo = CurrentIpoName.objects.filter(id=ipo_id).first()
+                        if orders_pool.exists():
+                            latest_order = orders_pool.order_by('-id').first()
+                            group = latest_order.OrderGroup
+                            orders = orders_pool.filter(OrderGroup=group)
+                        else:
+                            group = groups.first()
+                            orders = Order.objects.none()
                     else:
                         all_orders = get_orders_for_groups(groups)
                         if all_orders.exists():
-                            target_ipo = all_orders.order_by('-id').first().OrderIPOName
-                            orders = all_orders.filter(OrderIPOName=target_ipo)
+                            latest_order = all_orders.order_by('-id').first()
+                            target_ipo = latest_order.OrderIPOName
+                            group = latest_order.OrderGroup
+                            orders = all_orders.filter(OrderIPOName=target_ipo, OrderGroup=group)
                         else:
                             target_ipo = None
                             orders = Order.objects.none()
+                            group = groups.first()
 
-                    print(f"[WA Webhook] Found {orders.count()} active order(s) for customer group(s) in IPO: {target_ipo}.")
+                    print(f"[WA Webhook] Found {orders.count()} active order(s) for customer group '{getattr(group, 'GroupName', '')}' in IPO: {target_ipo}.")
 
                     if not orders.exists():
                         print(f"[WA Webhook Info] Customer group has 0 active orders.")
@@ -452,8 +492,7 @@ def webhook(request):
                             traceback.print_exc()
                         continue
 
-                    # Generate and Send Orders Summary Image
-                    group = groups.first()
+                    # Generate and Send Orders Summary Image (group is dynamically bound to the order's actual group)
                     ipo_display = getattr(target_ipo, 'IPOName', '').strip() if target_ipo else ''
                     status_label = f"{ipo_display} " if ipo_display else ""
                     print(f"[WA Webhook] Generating orders image for {group.GroupName} ({orders.count()} orders in {target_ipo})...")
@@ -463,24 +502,23 @@ def webhook(request):
                         img_buf = generate_order_summary_image(context)
                         print(f"[WA Webhook] Image generated ({len(img_buf.getvalue())} bytes). Uploading to Meta WhatsApp...")
 
-                        # Save locally for the React Chat Interface
-                        filename = f"orders_{group.id}_{int(time.time())}.png"
-                        upload_dir = os.path.join(settings.BASE_DIR, "WAB_Interaface", "backend", "uploads", "media")
-                        os.makedirs(upload_dir, exist_ok=True)
-                        save_path = os.path.join(upload_dir, filename)
-                        with open(save_path, "wb") as f:
-                            f.write(img_buf.getvalue())
-                        local_media_url = f"/chat-api/media/local/{filename}"
-
-                        # 1. COMPRESS TO JPEG FIRST
+                        # 1. COMPRESS TO HIGHLY OPTIMIZED JPEG FIRST (Quality 75, ~85-90% size reduction)
                         img = Image.open(img_buf)
                         if img.mode in ("RGBA", "P"):
                             img = img.convert("RGB")
                         
                         optimized_buf = io.BytesIO()
-                        # Try saving as a highly optimized JPEG
                         img.save(optimized_buf, format="JPEG", quality=75, optimize=True)
                         optimized_size = len(optimized_buf.getvalue())
+
+                        # Save optimized JPEG locally for the React Chat Interface (saves 90% disk space)
+                        filename = f"orders_{group.id}_{int(time.time())}.jpg"
+                        upload_dir = os.path.join(settings.BASE_DIR, "WAB_Interaface", "backend", "uploads", "media")
+                        os.makedirs(upload_dir, exist_ok=True)
+                        save_path = os.path.join(upload_dir, filename)
+                        with open(save_path, "wb") as f:
+                            f.write(optimized_buf.getvalue())
+                        local_media_url = f"/chat-api/media/local/{filename}"
                         
                         caption = f"{ipo_display} Status - {group.GroupName}"
                         upload_res = None
@@ -540,6 +578,9 @@ def flow_data_endpoint(request):
         "initial_vector": "..."
     }
     """
+    if request.method == "GET":
+        return JsonResponse({"status": "active", "service": "WhatsApp Flow Endpoint"})
+
     if request.method != "POST":
         return HttpResponse("Method Not Allowed", status=405)
 

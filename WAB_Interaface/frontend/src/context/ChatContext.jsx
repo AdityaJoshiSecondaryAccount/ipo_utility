@@ -47,20 +47,25 @@ export const ChatProvider = ({ children }) => {
   const [wsConnected, setWsConnected] = useState(false);
   const [cannedReplies, setCannedReplies] = useState([]);
 
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
   const wsRef = useRef(null);
   const activeConvRef = useRef(activeConversation);
   activeConvRef.current = activeConversation;
 
-  // 1. Fetch Conversations from backend
+  // 1. Fetch Conversations from backend (scoped by logged-in broker session)
   const fetchConversations = useCallback(async () => {
+    setIsRefreshing(true);
     try {
-      const res = await fetch('/chat-api/conversations');
+      const res = await fetch('/chat-api/conversations', { credentials: 'include' });
       if (res.ok) {
         const data = await res.json();
         setConversations(data);
       }
     } catch (err) {
       console.error("Failed to fetch conversations:", err);
+    } finally {
+      setTimeout(() => setIsRefreshing(false), 600);
     }
   }, []);
 
@@ -129,7 +134,81 @@ export const ChatProvider = ({ children }) => {
     }
   }, [activeConversation]);
 
-  // 5. WebSocket Live Synchronization
+  // 5. Delete Message
+  const deleteMessage = useCallback(async (messageId) => {
+    try {
+      const res = await fetch(`/chat-api/messages/${messageId}`, {
+        method: 'DELETE'
+      });
+      if (!res.ok) {
+        let errorMsg = "Failed to delete message";
+        try {
+          const errData = await res.json();
+          errorMsg = errData.detail || errorMsg;
+        } catch {
+          const text = await res.text();
+          if (text) errorMsg = text;
+        }
+        throw new Error(errorMsg);
+      }
+      const data = await res.json().catch(() => ({}));
+      setMessages(prev => prev.filter(m => m.id !== messageId));
+      if (data && data.conversation_id) {
+        setConversations(prev => prev.map(c => {
+          if (c.id === data.conversation_id) {
+            return {
+              ...c,
+              last_message_text: data.last_message_text !== undefined ? data.last_message_text : c.last_message_text,
+              last_message_time: data.last_message_time || c.last_message_time,
+              last_message_status: data.last_message_status || c.last_message_status,
+              unread_count: data.unread_count !== undefined ? data.unread_count : c.unread_count
+            };
+          }
+          return c;
+        }));
+      }
+      fetchConversations();
+      return true;
+    } catch (err) {
+      console.error("Delete message error:", err);
+      alert(`Delete failed: ${err.message}`);
+      return false;
+    }
+  }, [fetchConversations]);
+
+  // 6. Update Contact Name
+  const updateContactName = useCallback(async (contactId, newName) => {
+    try {
+      const res = await fetch(`/chat-api/contacts/${contactId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newName })
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || "Failed to update contact name");
+      }
+      const updatedContact = await res.json();
+      setConversations(prev => prev.map(c => {
+        if (c.contact?.id === contactId) {
+          return { ...c, contact: { ...c.contact, ...updatedContact } };
+        }
+        return c;
+      }));
+      if (activeConversation && activeConversation.contact?.id === contactId) {
+        setActiveConversation(prev => prev ? {
+          ...prev,
+          contact: { ...prev.contact, ...updatedContact }
+        } : null);
+      }
+      return updatedContact;
+    } catch (err) {
+      console.error("Update contact error:", err);
+      throw err;
+    }
+  }, [activeConversation]);
+
+  // 7. WebSocket Live Synchronization
   useEffect(() => {
     fetchConversations();
     fetchCannedReplies();
@@ -181,12 +260,49 @@ export const ChatProvider = ({ children }) => {
                 fetch(`/chat-api/conversations/${message.conversation_id}/read`, { method: 'POST' });
               }
             }
+          } else if (type === 'NEW_FLOW_ORDER') {
+            playNotificationSound();
+            window.dispatchEvent(new CustomEvent('new_flow_order', { detail: data }));
           } else if (type === 'MESSAGE_STATUS_UPDATE') {
             const { message_id, status, error_message } = data;
             setMessages(prev => prev.map(m => m.id === message_id ? { ...m, status, error_message } : m));
           } else if (type === 'CONVERSATION_READ') {
             const { conversation_id } = data;
             setConversations(prev => prev.map(c => c.id === conversation_id ? { ...c, unread_count: 0 } : c));
+          } else if (type === 'MESSAGE_DELETED') {
+            const { message_id, conversation_id, last_message_text, last_message_time, last_message_status, unread_count } = data;
+            setMessages(prev => prev.filter(m => m.id !== message_id));
+            if (conversation_id) {
+              setConversations(prev => prev.map(c => {
+                if (c.id === conversation_id) {
+                  return {
+                    ...c,
+                    last_message_text: last_message_text !== undefined ? last_message_text : c.last_message_text,
+                    last_message_time: last_message_time || c.last_message_time,
+                    last_message_status: last_message_status || c.last_message_status,
+                    unread_count: unread_count !== undefined ? unread_count : c.unread_count
+                  };
+                }
+                return c;
+              }));
+            }
+          } else if (type === 'CONTACT_UPDATED') {
+            const updatedContact = data;
+            setConversations(prev => prev.map(c => {
+              if (c.contact?.id === updatedContact.id) {
+                return {
+                  ...c,
+                  contact: { ...c.contact, ...updatedContact }
+                };
+              }
+              return c;
+            }));
+            if (activeConvRef.current && activeConvRef.current.contact?.id === updatedContact.id) {
+              setActiveConversation(prev => prev ? {
+                ...prev,
+                contact: { ...prev.contact, ...updatedContact }
+              } : null);
+            }
           }
         } catch (err) {
           console.error("WS message parse error:", err);
@@ -245,8 +361,11 @@ export const ChatProvider = ({ children }) => {
       setFilterType,
       selectConversation,
       sendMessage,
+      deleteMessage,
+      updateContactName,
       wsConnected,
       cannedReplies,
+      isRefreshing,
       refreshConversations: fetchConversations
     }}>
       {children}

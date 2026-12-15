@@ -8,6 +8,11 @@
 <html lang="en" dir="ltr">
 
 <head>
+    <!-- Favicon -->
+    <link rel="icon" type="image/x-icon" href="{% static 'image/favicon.ico' %}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{% static 'image/favicon-32x32.png' %}">
+    <link rel="icon" type="image/png" sizes="16x16" href="{% static 'image/favicon-16x16.png' %}">
+    <link rel="shortcut icon" href="{% static 'image/favicon.ico' %}">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- <title>Login Form | CodingLab</title> -->
@@ -17,7 +22,7 @@
     
     {% comment %} <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.2/css/all.min.css" /> {% endcomment %}
     <style>
-        {% comment %} @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@200;300;400;500;600;700&display=swap'); {% endcomment %}
+        /* {% comment %} @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@200;300;400;500;600;700&display=swap'); {% endcomment %} */
 
         * {
             margin: 0;
@@ -127,7 +132,7 @@
             text-decoration: underline;
         }
 
-        .wrapper form .button input {
+        .wrapper form .button button {
             color: #fff;
             font-size: 20px;
             font-weight: 500;
@@ -137,24 +142,55 @@
             cursor: pointer;
             border-radius: 50px;
             margin: -10px 0;
+            height: 45px;
+            width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.3s ease;
         }
 
-        form .button input:hover {
+        form .button button:hover {
             background: green;
+        }
+
+        form .button button:disabled {
+            background: #7cae7c;
+            cursor: not-allowed;
+            opacity: 0.85;
+        }
+
+        .spinner {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 3px solid rgba(255,255,255,0.3);
+            border-radius: 50%;
+            border-top-color: #fff;
+            animation: spin 0.8s ease-in-out infinite;
+            margin-right: 10px;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
         }
 
         .wrapper form .signup-link {
             text-align: center;
-            margin-top: 20px;
+            margin-top: 25px;
             font-size: 17px;
+            color: #f1f1f1;
         }
 
         .wrapper form .signup-link a {
-            color: whitesmoke;
+            color: #FFA500;
+            font-weight: bold;
             text-decoration: none;
+            margin-left: 4px;
         }
 
         form .signup-link a:hover {
+            color: #ffb223;
             text-decoration: underline;
         }
 
@@ -196,11 +232,11 @@
     <div class="container">
         <div class="wrapper">
             <div class="title"><span>Login</span></div>
-            <form method="post" action="/login">
+            <form method="post" action="/login" id="loginForm">
                 {% csrf_token %}
                 <div class="row">
                     <i class="fas fa-user"></i>
-                    <input type="text" id="inputEmail" name="username" placeholder="User Name" required>
+                    <input type="text" id="inputEmail" name="username" placeholder="User Name" autofocus required>
                 </div>
                 <div class="row">
                     <i class="fas fa-lock"></i>
@@ -216,10 +252,22 @@
                 </div>  -->
 
                 <div class="row button">
-                    <input class="btn-outline-success loginbtn" type="submit" value="Login"
-                        onclick="window.location.href='/';">
+                    <button type="submit" id="loginBtn" class="loginbtn">
+                        <span id="loginSpinner" class="spinner" style="display: none;"></span>
+                        <span id="loginText">Login</span>
+                    </button>
                     <!-- <input class="resetbtn" type="reset"  value="Reset" style="width: 40%;border-radius: 50px;"> -->
                 </div>
+
+                {% if not IS_EXE %}
+                <div class="signup-link">
+                    <span>New user? </span>
+                    <a href="/signup">Sign up</a>
+                </div>
+                {% endif %}
+                <!-- <div style="margin-top: 20px; text-align: center; font-size: 13px;">
+                    <a href="/privacy-policy/" style="color: #e1e1e1; text-decoration: none; font-weight: 500;">Privacy Policy</a>
+                </div> -->
             </form>
         </div>
     </div>
@@ -242,6 +290,35 @@
             } else {
                 input.attr("type", "password");
             }
+        });
+
+        // Clear session flags so expiry banner always displays on fresh login
+        try {
+            sessionStorage.removeItem("expiry_banner_seen");
+        } catch (e) {}
+
+        // Show spinner on form submit
+        document.getElementById("loginForm").addEventListener("submit", function(e) {
+            var username = document.getElementById("inputEmail").value.trim();
+            var pass = document.getElementById("inputPassword").value;
+
+            if (!username || !pass) {
+                return;
+            }
+
+            var loginBtn = document.getElementById("loginBtn");
+            var loginSpinner = document.getElementById("loginSpinner");
+            var loginText = document.getElementById("loginText");
+
+            loginSpinner.style.display = "inline-block";
+            loginText.textContent = "Logging in...";
+            loginBtn.disabled = true;
+
+            setTimeout(function() {
+                document.getElementById("loginForm").submit();
+            }, 10);
+            e.preventDefault();
+            return false;
         });
     </script>
 </body>

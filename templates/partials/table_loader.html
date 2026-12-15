@@ -1,0 +1,19 @@
+{# The app's page spinner, for a table that is being re-loaded: window.tableLoader.show() / .hide() #}
+<div id="table-loader" class="loader loader-hidden" role="status" aria-label="Loading"><div class="loader-style-4"></div></div>
+<script>
+    window.tableLoader = (function () {
+        const box = document.getElementById('table-loader');
+        let timer = null;
+        return {
+            // a quick answer shows nothing, so typing in a search box does not flash the screen
+            show: function () {
+                clearTimeout(timer);
+                timer = setTimeout(function () { box.classList.remove('loader-hidden'); }, 200);
+            },
+            hide: function () {
+                clearTimeout(timer);
+                box.classList.add('loader-hidden');
+            }
+        };
+    })();
+</script>

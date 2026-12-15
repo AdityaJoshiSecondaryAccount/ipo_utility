@@ -48,11 +48,15 @@
                                 <option value="all" selected>All</option>
                                 {% if ipos1 %}
                                     {% for ipo in ipos1 %}
-                                    <option value="{{ ipo.id }}">{{ ipo.IPOName }}</option>
+                                        {% if ipo.IPOPrice != ipo.PreOpenPrice %}
+                                        <option value="{{ ipo.id }}">{{ ipo.IPOName }}</option>
+                                        {% endif %}
                                     {% endfor %}
                                 {% else %}
                                     {% for ipo in ipos %}
-                                    <option value="{{ ipo.id }}">{{ ipo.IPOName }}</option>
+                                        {% if ipo.IPOPrice != ipo.PreOpenPrice %}
+                                        <option value="{{ ipo.id }}">{{ ipo.IPOName }}</option>
+                                        {% endif %}
                                     {% endfor %}
                                 {% endif %}
                             </select>
@@ -118,6 +122,24 @@ $(function () {
     let duesRequest = null;
     let requestSequence = 0;
     let allocationError = '';
+    let currentGroupJvAmount = 0;
+
+    function getJvHelperText(remAmount, type) {
+        const rawJv = currentGroupJvAmount;
+        const hasJv = Math.abs(rawJv) > 0.001;
+        if (hasJv) {
+            const jvSettleType = rawJv < 0 ? 'credit' : 'debit';
+            if (type === jvSettleType) {
+                const currentJvDisplay = -rawJv;
+                const jvMag = Math.abs(rawJv);
+                if (remAmount > jvMag) {
+                    return `Current: ${currentJvDisplay} | Excess JV: ${(remAmount - jvMag).toFixed(2)}`;
+                }
+                return `Current: ${currentJvDisplay}`;
+            }
+        }
+        return 'Excess JV';
+    }
 
     function showValidation(message) {
         $('#trans_validation_message').text(message || '').toggle(!!message);
@@ -171,7 +193,7 @@ $(function () {
         const container = $('#bulkAllocationContainer');
         
         // Hide container if conditions for Bulk Allocation are NOT met
-        if (isJV || (ipoVal !== 'all' && ipoVal) || !groupId || amountVal <= 0) {
+        if (isJV || (ipoVal !== 'all' && ipoVal) || !groupId) {
             container.empty().hide();
             $('#trans_save_btn').prop('disabled', false);
             return;
@@ -187,6 +209,7 @@ $(function () {
             method: 'GET',
             success: function(response) {
                 if (sequence !== requestSequence) return;
+                currentGroupJvAmount = Number(response.jv_amount) || 0;
                 if (response.status !== 'success') {
                     container.empty().append(
                         $('<div>', {class: 'alert alert-danger'}).text(
@@ -236,6 +259,7 @@ $(function () {
                 
                 // Build the JV entry now and append it after the IPO allocation card.
                 let jvType = $('#trans_amount_type').val() || 'credit';
+                let jvHelper = getJvHelperText(remainingAmount, jvType);
                 const jvHtml = `
                     <div class="row mb-3 jv-entry-row bulk-jv-row" style="width: 100%; margin-left: 0px; padding: 10px; border: 1px solid #dee2e6; display: ${remainingAmount > 0 ? 'flex' : 'none'};">
                         <div class="col-md-4">
@@ -245,7 +269,7 @@ $(function () {
                         <div class="col-md-3">
                             <label>Amount</label>
                             <input type="number" min="0" max="${amountVal.toFixed(2)}" step="1" class="form-control bulk-jv-amount" value="${remainingAmount.toFixed(2)}" readonly>
-                            <small class="text-muted">Excess JV</small>
+                            <small class="text-muted bulk-jv-helper">${jvHelper}</small>
                         </div>
                         <div class="col-md-3">
                             <label>Amount Type</label>
@@ -387,9 +411,12 @@ $(function () {
 
             if (remainder !== 0 && canBalanceWithJV) {
                 $('.bulk-jv-row').css('display', 'flex');
-                $('.bulk-jv-amount').val((Math.abs(remainder) / 100).toFixed(2));
-                $('.bulk-jv-type').val(remainder > 0 ? 'credit' : 'debit');
+                const newRem = Math.abs(remainder) / 100;
+                const newType = remainder > 0 ? 'credit' : 'debit';
+                $('.bulk-jv-amount').val(newRem.toFixed(2));
+                $('.bulk-jv-type').val(newType);
                 $('.bulk-jv-include').prop('checked', true);
+                $('.bulk-jv-helper').text(getJvHelperText(newRem, newType));
             } else {
                 $('.bulk-jv-row').hide();
                 $('.bulk-jv-amount').val('0.00');
@@ -431,7 +458,10 @@ $(function () {
         $('.bulk-net-amount').text('Net Amount: ' + (netAmount / 100).toFixed(2));
         
         let balanceBox = $('.bulk-balance-box');
-        if (allocationError) {
+        if (masterAmount === 0) {
+            balanceBox.css({'background-color': '#e2e3e5', 'color': '#383d41'}).text('Waiting for amount');
+            showValidation('Please enter a Total Amount to begin allocation.');
+        } else if (allocationError) {
             balanceBox.css({'background-color': '#fff3cd', 'color': '#664d03'}).text('Amount adjusted');
             showValidation(allocationError);
         } else if (isValid) {
@@ -502,6 +532,7 @@ $(function () {
         $('#trans_ipo').prop('disabled', false).val('all');
         $('#bulkAllocationContainer').empty().hide();
         allocationError = '';
+        currentGroupJvAmount = 0;
         showValidation('');
         $('#trans_save_btn').prop('disabled', false);
     });
@@ -566,12 +597,15 @@ $(function () {
                 const jvAmt = parseFloat($('.bulk-jv-amount').val()) || 0;
                 const jvType = $('.bulk-jv-type').val();
                 if (jvAmt > 0) {
+                    const rawJv = currentGroupJvAmount;
+                    const isMatchingJv = Math.abs(rawJv) > 0.001 && (jvType === (rawJv < 0 ? 'credit' : 'debit'));
+                    const jvPrefix = isMatchingJv ? 'Bulk JV ' : 'Bulk Excess JV ';
                     transactions.push({
                         group_id: groupId,
                         ipo_id: null,
                         amount: jvAmt,
                         amount_type: jvType,
-                        remark: ('Bulk Excess JV ' + ($('#trans_amount_type').val() || 'credit') + (remark ? ` - ${remark}` : '')).slice(0, 250),
+                        remark: (jvPrefix + ($('#trans_amount_type').val() || 'credit') + (remark ? ` - ${remark}` : '')).slice(0, 250),
                         date_time: dateTime,
                         jv: 1
                     });

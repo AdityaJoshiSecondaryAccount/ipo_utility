@@ -1,0 +1,364 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+
+<head>
+    <!-- Favicon -->
+    <link rel="icon" type="image/x-icon" href="{% static 'image/favicon.ico' %}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{% static 'image/favicon-32x32.png' %}">
+    <link rel="icon" type="image/png" sizes="16x16" href="{% static 'image/favicon-16x16.png' %}">
+    <link rel="shortcut icon" href="{% static 'image/favicon.ico' %}">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>30-Day Free Trial Sign Up</title>
+    <link rel="stylesheet" href="{% static 'CSS/all.min.css' %}"/>
+    <link href="{% static 'CSS/bootstrap.min.css' %}" rel="stylesheet" id="bootstrap-css">
+    
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+
+        body {
+            background: bisque;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px 0;
+        }
+
+        ::selection {
+            background: rgba(26, 188, 156, 0.3);
+        }
+
+        .container {
+            max-width: 480px;
+            padding: 0 20px;
+            margin: auto;
+        }
+
+        .wrapper {
+            width: 100%;
+            background: rgba(0, 0, 0, 0.55);
+            border-radius: 8px;
+            box-shadow: 0px 4px 15px 2px rgba(0, 0, 0, 0.2);
+            padding-bottom: 10px;
+        }
+
+        .wrapper .title {
+            padding: 25px 20px 10px 20px;
+            border-radius: 8px 8px 0 0;
+            color: #fff;
+            text-align: center;
+        }
+
+        .wrapper .title p i {
+            color: #ffbc2c;
+        }
+
+        .wrapper .title h2 {
+            font-size: 38px;
+            font-weight: 600;
+            margin-bottom: 4px;
+            text-decoration: underline;
+            color: #fff;
+        }
+
+        .wrapper .title p {
+            font-size: 18px;
+            color: #ffe6b8;
+            font-weight: bold;
+            margin: 0;
+            letter-spacing: 0.5px;
+        }
+
+        .wrapper form {
+            padding: 15px 25px 25px 25px;
+        }
+
+        .wrapper form .row {
+            height: 45px;
+            margin-bottom: 14px;
+            position: relative;
+        }
+
+        .wrapper form .row input {
+            height: 100%;
+            width: 100%;
+            outline: none;
+            padding-left: 50px;
+            border-radius: 5px;
+            border: 1px solid lightgrey;
+            font-size: 16px;
+            transition: all 0.3s ease;
+        }
+
+        form .row input:focus {
+            border-color: #5cb85c;
+            box-shadow: inset 0px 0px 2px 2px rgba(92, 184, 92, 0.3);
+        }
+
+        form .row input::placeholder {
+            color: #999;
+        }
+
+        .wrapper form .row i {
+            position: absolute;
+            width: 47px;
+            height: 100%;
+            color: #fff;
+            font-size: 18px;
+            background: #5cb85c;
+            border: 1px solid #4cae4c;
+            border-radius: 5px 0 0 5px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 1;
+        }
+
+        .wrapper form .button button {
+            color: #fff;
+            font-size: 18px;
+            font-weight: 600;
+            padding: 0 20px;
+            background: #5cb85c;
+            border: 1px solid green;
+            cursor: pointer;
+            border-radius: 50px;
+            margin: 8px 0 0 0;
+            height: 46px;
+            width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.3s ease;
+        }
+
+        form .button button:hover {
+            background: green;
+        }
+
+        form .button button:disabled {
+            background: #7cae7c;
+            cursor: not-allowed;
+            opacity: 0.85;
+        }
+
+        .spinner {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 3px solid rgba(255,255,255,0.3);
+            border-radius: 50%;
+            border-top-color: #fff;
+            animation: spin 0.8s ease-in-out infinite;
+            margin-right: 10px;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .wrapper form .login-link {
+            text-align: center;
+            margin-top: 18px;
+            font-size: 18px;
+            color: #fff;
+        }
+
+        .wrapper form .login-link a {
+            color: #FFA500;
+            font-weight: bold;
+            text-decoration: none;
+        }
+
+        form .login-link a:hover {
+            text-decoration: underline;
+        }
+
+        .field-icon {
+            position: absolute;
+            right: 15px;
+            top: 14px;
+            color: #777;
+            cursor: pointer;
+            z-index: 2;
+        }
+
+        .badge-trial {
+            background: #16a085;
+            color: #fff;
+            padding: 3px 8px;
+            border-radius: 4px;
+            font-size: 14px;
+            vertical-align: middle;
+        }
+    </style>
+</head>
+
+<body>
+    {% if messages %}
+    <div class="alert alert-danger fixed-top text-center" id="success-alert" style="position:fixed; width:100%; top:0; z-index:9999;">
+        <button type="button" class="close" data-dismiss="alert">&times;</button>
+        {% for message in messages %}
+            <strong>{{ message }}</strong><br>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="container">
+        <div class="wrapper">
+            <div class="title">
+                <h2>Sign Up</h2>
+                <p><i class="fas fa-gift"></i> 30-Day Free Trial Account</p>
+            </div>
+            <form method="post" action="/signup" id="signupForm">
+                {% csrf_token %}
+                
+                <div class="row">
+                    <i class="fas fa-id-card"></i>
+                    <input type="text" id="inputFullName" name="full_name" placeholder="Full Name (Max 50 chars)" maxlength="50" pattern="^[a-zA-Z\s]+$" title="Full name should only contain letters and spaces" value="{{ full_name|default:'' }}" required autofocus>
+                </div>
+
+                <div class="row">
+                    <i class="fas fa-phone"></i>
+                    <input type="tel" id="inputMobile" name="mobile" placeholder="10-digit Mobile Number" pattern="[0-9]{10}" maxlength="10" value="{{ mobile|default:'' }}" title="Please enter strictly a 10-digit Indian mobile number" required>
+                </div>
+
+                <div class="row">
+                    <i class="fas fa-envelope"></i>
+                    <input type="email" name="email" placeholder="Email Address" maxlength="100" value="{{ email|default:'' }}" required>
+                </div>
+
+                <div class="row">
+                    <i class="fas fa-user"></i>
+                    <input type="text" id="inputUsername" name="username" placeholder="Username (Letters, numbers, @, _)" maxlength="30" pattern="^[a-zA-Z0-9@_]+$" title="Only letters, numbers, @, and _ without spaces" value="{{ username|default:'' }}" required autocomplete="off">
+                </div>
+
+                <div class="row">
+                    <i class="fas fa-lock"></i>
+                    <input type="password" id="inputPassword" name="password" placeholder="Password (6-12 characters)" minlength="6" maxlength="12" required>
+                    <span toggle="#inputPassword" class="fa fa-fw fa-eye field-icon toggle-password"></span>
+                </div>
+
+                <div class="row">
+                    <i class="fas fa-check-circle"></i>
+                    <input type="password" id="inputConfirmPassword" name="confirm_password" placeholder="Confirm Password" minlength="6" maxlength="12" required>
+                    <span toggle="#inputConfirmPassword" class="fa fa-fw fa-eye field-icon toggle-password"></span>
+                </div>
+
+                <div class="row">
+                    <i class="fas fa-user-friends"></i>
+                    <input type="text" id="inputReferredBy" name="referred_by" required placeholder="Referred By XYZ (Max 50 chars)" value="{{ referred_by|default:'' }}" maxlength="50" autocomplete="off">
+                </div>
+
+                <div class="row button">
+                    <button type="submit" id="submitBtn">
+                        <span id="btnSpinner" class="spinner" style="display: none;"></span>
+                        <span id="btnText">Start 30-Day Free Trial</span>
+                    </button>
+                </div>
+
+                <div class="login-link">
+                    Already have an account? <a href="/login">Login here</a>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script src="{% static 'JS/jquery.min.js' %}"></script>
+    <script src="{% static 'JS/bootstrap.min.js' %}"></script>
+    <script>
+        $("#success-alert").fadeTo(4000, 500).slideUp(500, function () {
+            $(this).remove();
+        });
+
+        $(".toggle-password").click(function () {
+            $(this).toggleClass("fa-eye fa-eye-slash");
+            var input = $($(this).attr("toggle"));
+            if (input.attr("type") == "password") {
+                input.attr("type", "text");
+            } else {
+                input.attr("type", "password");
+            }
+        });
+
+        document.getElementById("signupForm").addEventListener("submit", function (e) {
+            var fullName = document.getElementById("inputFullName").value.trim();
+            var mobile = document.getElementById("inputMobile").value.trim();
+            var username = document.getElementById("inputUsername").value.trim();
+            var pass = document.getElementById("inputPassword").value;
+            var confirmPass = document.getElementById("inputConfirmPassword").value;
+            var referredBy = document.getElementById("inputReferredBy").value.trim();
+
+            if (fullName.length > 50) {
+                alert("Full Name cannot exceed 50 characters.");
+                e.preventDefault();
+                return false;
+            }
+
+            if (!/^[a-zA-Z\s]+$/.test(fullName)) {
+                alert("Full Name should only contain letters and spaces.");
+                e.preventDefault();
+                return false;
+            }
+
+            if (!/^[0-9]{10}$/.test(mobile)) {
+                alert("Please enter strictly a 10-digit mobile number.");
+                e.preventDefault();
+                return false;
+            }
+
+            if (username.length > 30) {
+                alert("Username cannot exceed 30 characters.");
+                e.preventDefault();
+                return false;
+            }
+
+            if (!/^[a-zA-Z0-9@_]+$/.test(username)) {
+                alert("Username can only contain letters, numbers, @, and _ without spaces.");
+                e.preventDefault();
+                return false;
+            }
+
+            if (pass.length < 6 || pass.length > 12) {
+                alert("Password must be between 6 and 12 characters.");
+                e.preventDefault();
+                return false;
+            }
+
+            if (pass !== confirmPass) {
+                alert("Passwords do not match!");
+                e.preventDefault();
+                return false;
+            }
+
+            if (referredBy.length > 50) {
+                alert("Referred By cannot exceed 50 characters.");
+                e.preventDefault();
+                return false;
+            }
+
+            // Show loader and disable button to prevent multiple submissions
+            var submitBtn = document.getElementById("submitBtn");
+            var btnSpinner = document.getElementById("btnSpinner");
+            var btnText = document.getElementById("btnText");
+
+            btnSpinner.style.display = "inline-block";
+            btnText.textContent = "Sending Verification Code...";
+            submitBtn.disabled = true;
+            // Submit form explicitly because disabling the button in submit handler can abort default submission in some browsers
+            setTimeout(function () {
+                document.getElementById("signupForm").submit();
+            }, 10);
+            e.preventDefault();
+            return false;
+        });
+    </script>
+</body>
+</html>

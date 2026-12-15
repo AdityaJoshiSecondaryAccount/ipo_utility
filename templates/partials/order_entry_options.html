@@ -1,0 +1,29 @@
+{# One Premium / Call / Put block. Needs: r (a row of order_entry_views.ROWS) #}
+<div class="col-12 col-md-6 col-xl-4 oe-tier" data-section="{{ r.key }}">
+    <div class="oe-tier-head">
+        <label class="oe-tier-label">{{ r.label }}</label>
+        {% include 'partials/order_entry_hide_button.html' with key=r.key name=r.label %}
+    </div>
+    <div class="form-row">
+        <div class="{% if r.strike %}col-4{% else %}col-6{% endif %}">
+            <label class="labelA">Quantity</label>
+            <input type="number" min="1" name="{{ r.qty }}" class="form-control" placeholder="Qty" inputmode="numeric"
+                onkeypress="return event.charCode >= 48 && event.charCode <= 57">
+            <div class="invalid-feedback">Enter Valid Quantity.</div>
+        </div>
+        {% if r.strike %}
+        <div class="col-4">
+            <label class="labelA">Strike Price</label>
+            <input type="text" name="{{ r.strike }}" class="form-control" placeholder="Strike Price" inputmode="decimal"
+                oninput="this.value = this.value.replace(/[^0-9.-]/g, '').replace(/(\..*)\./g, '$1');">
+            <div class="invalid-feedback">Enter Valid Strike Price.</div>
+        </div>
+        {% endif %}
+        <div class="{% if r.strike %}col-4{% else %}col-6{% endif %}">
+            <label class="labelA">Rate</label>
+            <input type="text" name="{{ r.rate }}" class="form-control" placeholder="Rate" inputmode="decimal"
+                oninput="this.value = this.value.replace(/[^0-9.-]/g, '').replace(/(\..*)\./g, '$1');">
+            <div class="invalid-feedback">Enter Valid Rate.</div>
+        </div>
+    </div>
+</div>

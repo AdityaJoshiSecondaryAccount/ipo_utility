@@ -1,21 +1,22 @@
-try:
-    import ddddocr
-except ImportError:
-    ddddocr = None
+import ddddocr
 from django.http.response import JsonResponse
+from django.utils.safestring import mark_safe
 from django.shortcuts import render, redirect,get_object_or_404
 from django.contrib.auth.models import Group, User
 from django.contrib.auth import logout, authenticate, login
-from .models import CurrentIpoName, GroupDetail, Order, OrderDetail, ClientDetail, CustomUser, RateList
+from .allotment_checker_views import HOMOGLYPH_MAP, clean_pan
+from .models import CurrentIpoName, GroupDetail, Order, OrderDetail, ClientDetail, CustomUser, RateList, Accounting, SharedLink, AccountingAuditLog
+import logging
+import math
 from math import ceil
 from django import forms
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseRedirect, Http404
 from django.contrib import messages
 from django.utils import timezone
 from .filters import OrderFilter
 import datetime
 import uuid
-from datetime import datetime
+from datetime import datetime,timedelta, date
 import csv
 import io
 import shutil
@@ -32,11 +33,9 @@ from reportlab.lib import colors
 import os
 from django.templatetags.static import static
 import pandas as pd
-from django.db.models import Avg, Max, Min, Sum,Exists, OuterRef
-from django.db.models import Q
-from django.db.models import F
+from django.db.models import QuerySet, Avg, Max, Min, Sum, Exists, OuterRef, Subquery, ExpressionWrapper, Q, CharField, F, Case, When, Value, DecimalField, FloatField, Count, IntegerField
 from .decorators import allowed_users, Broker_only
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 import re,requests,json,base64 
 from bs4 import BeautifulSoup
 from requests.exceptions import ConnectTimeout,RequestException
@@ -46,16 +45,19 @@ from Crypto.Util.Padding import pad
 from openpyxl import Workbook
 import aiohttp
 import asyncio
+import contextvars
+import functools
 from asgiref.sync import sync_to_async,async_to_sync
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Cast, Lower, Trim, Round, Concat, Replace
 from django.db import connection
 import ssl
 from django.utils.timezone import now,make_aware
-from django.db import transaction
+from django.db import transaction, DatabaseError
+from django.db import close_old_connections, connections
 from django.core.paginator import Paginator
 from django.views.generic import ListView
 import traceback
-from PIL import Image
+from PIL import Image, ImageChops
 from django.views.decorators.csrf import csrf_exempt
 from io import StringIO
 from email.mime.application import MIMEApplication
@@ -67,42 +69,256 @@ from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 import threading
 from aiosmtplib import SMTP
-from datetime import datetime,timedelta
-from django.http.response import JsonResponse
-from django.contrib.auth.models import Group, User
-from django.contrib.auth import logout, authenticate, login
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
-from .models import CurrentIpoName, GroupDetail, Order, OrderDetail, ClientDetail, CustomUser, RateList,SharedLink
-from django.http import JsonResponse
-from telethon import TelegramClient
-from .models import CustomUser
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
 from django.conf import settings
+from .db_backup import trigger_background_db_upload
 from urllib.parse import unquote_plus
 from collections import defaultdict
 import tempfile
 from decimal import Decimal, ROUND_HALF_UP
-from asgiref.sync import async_to_sync
-from .models import CustomUser, CurrentIpoName, GroupDetail
-from .models import Accounting, AccountingAuditLog, CurrentIpoName, GroupDetail
-from django.db.models import Sum, Case, When, F, Value, DecimalField,FloatField , Q,Count
-from django.shortcuts import render, get_object_or_404
 import sys
-from django.utils.html import escape, format_html
+from django.utils.html import escape
+# escape()   : for text and attribute values written into the HTML strings the views build by hand
+#              (html_table += f"..."). Those strings are printed with |safe, so Django's automatic
+#              escaping does not apply and every name / remark / address typed by a user must be
+#              escaped where it is inserted, otherwise markup in it runs in the broker's browser
+#              (stored XSS) or a quote in it breaks the attribute it sits in.
+# escapejs() : for values placed inside a JavaScript string of an inline handler
+#              (ondblclick="sendPostRequest('...')").
+from django.utils.html import escapejs
 import html
-from io import BytesIO
 import json
 from django.utils.dateparse import parse_datetime
-import decimal 
-from  decimal import Decimal
-# from django.db.models import Count
+import decimal
 import imgkit
 from django.template.loader import render_to_string
 from django.urls import reverse
 import urllib.parse
 import aiosmtplib
+from home.two_factor_views import generate_backup_codes, two_fa_seconds_left, two_fa_lock_message
+import pyotp
+import qrcode
+import random
+import socket
+from home.order_entry_views import (MAX_PREMIUM_QUANTITY, MAX_QUANTITY, _remark_from_post, _text, order_entry,
+                                    parse_stamp, quantity_problem, rate_problem, strike_problem)
+
+try:
+    from asgiref.sync import ThreadSensitiveContext as _ThreadSensitiveContext
+except ImportError:  # asgiref < 3.3.2: keep the old shared helper thread
+    from contextlib import asynccontextmanager as _acm
+
+    @_acm
+    async def _ThreadSensitiveContext():
+        yield
+
+
+def run_async_with_fresh_db(coroutine):
+    """Run a coroutine from a normal (synchronous) view and keep its database connection healthy.
+
+    The coroutines started this way (the PAN / allotment save in Update_pann, the registrar allotment checks) do their
+    database work through sync_to_async. That work runs in asgiref's own helper thread, not in the request thread, and
+    Django only closes old or broken connections for the request thread (request_started / request_finished). The helper
+    thread's connection therefore stayed open for ever: once MySQL dropped it (idle timeout, a restart of the database), every later save
+    failed with "InterfaceError: (0, '')" until the application was restarted. Checking the connection in the SAME helper thread, before and
+    after the work, makes Django drop a dead connection and reconnect (and honour CONN_MAX_AGE) like it does for a request.
+
+    Each call gets its OWN helper thread (ThreadSensitiveContext). Without it every call in the process shared asgiref's
+    one global helper thread, so with a threaded server one user's Update All / allotment check queued every other user's
+    behind it. That thread ends with the call, so its connection is closed at the end instead of being kept for reuse."""
+    async def runner():
+        async with _ThreadSensitiveContext():
+            await sync_to_async(close_old_connections)()
+            try:
+                return await coroutine
+            finally:
+                await sync_to_async(_end_helper_thread_db)()
+    return asyncio.run(runner())
+
+
+def _end_helper_thread_db():
+    """End of run_async_with_fresh_db, in its helper thread: the usual check, then close the thread's connections
+    (the thread ends with the call, so a connection kept for reuse would only stay open unused)."""
+    close_old_connections()
+    connections.close_all()
+
+def apply_global_sorting(data, request, sort_mapping, default_sort=None, reverse_cols=None, default_sort_dir='asc'):
+    """
+    Globally sorts QuerySets, DataFrames, or Lists based on DataTables sort inputs.
+    Returns: (sorted_data, sort_col, sort_dir)
+    """
+    if reverse_cols is None:
+        reverse_cols = []
+        
+    sort_col = request.POST.get('sort_col') or request.GET.get('sort_col') or ''
+    sort_dir = request.POST.get('sort_dir') or request.GET.get('sort_dir') or default_sort_dir
+    
+    if not sort_col and default_sort and isinstance(data, QuerySet):
+        if isinstance(default_sort, (list, tuple)):
+            data = data.order_by(*default_sort)
+        else:
+            data = data.order_by(default_sort)
+
+    if sort_col:
+        try:
+            col_index = int(sort_col)
+            if col_index in sort_mapping:
+                field = sort_mapping[col_index]
+                
+                effective_sort_dir = sort_dir
+                if col_index in reverse_cols:
+                    effective_sort_dir = 'desc' if sort_dir == 'asc' else 'asc'
+                
+                if isinstance(data, pd.DataFrame):
+                    if field in data.columns:
+                        data = data.sort_values(by=field, ascending=(effective_sort_dir == 'asc'))
+                elif isinstance(data, list):
+                    # Sort list of dicts safely handling None values
+                    data = sorted(
+                        data, 
+                        key=lambda x: (x.get(field) is not None, x.get(field, '')), 
+                        reverse=(effective_sort_dir == 'desc')
+                    )
+                elif isinstance(data, QuerySet):
+                    if isinstance(field, tuple):
+                        order_fields = []
+                        for f in field:
+                            expr = F(f) if isinstance(f, str) else f
+                            if effective_sort_dir == 'desc':
+                                order_fields.append(expr.desc(nulls_last=True))
+                            else:
+                                order_fields.append(expr.asc(nulls_last=True))
+                        order_fields.append('-id' if effective_sort_dir == 'desc' else 'id')
+                        data = data.order_by(*order_fields)
+                    elif isinstance(field, str) and field == 'OrderDetailPANNo__PANNo':
+                        expr = F(field)
+                        is_empty_expr = Case(
+                            When(Q(**{f"{field}__isnull": True}) | Q(**{f"{field}__exact": ''}), then=Value(0)),
+                            default=Value(1)
+                        )
+                        if effective_sort_dir == 'desc':
+                            # Populated [A-Z], then Empty
+                            data = data.order_by(is_empty_expr.desc(), expr.asc(nulls_last=True), '-id')
+                        else:
+                            # Empty, then Populated [A-Z]
+                            data = data.order_by(is_empty_expr.asc(), expr.asc(nulls_last=True), 'id')
+                    elif isinstance(field, str) and field in ('Order__remark', 'remark'):
+                        # Human-readable remark sorting:
+                        # 1. Populated remarks sorted alphabetically (A-Z or Z-A)
+                        # 2. Empty/hyphen remarks always placed at the bottom
+                        prefix = 'Order__' if field == 'Order__remark' else ''
+                        empty_cond = (
+                            Q(**{f'{prefix}remark__isnull': True}) |
+                            Q(**{f'{prefix}remark__exact': {}}) |
+                            Q(**{f'{prefix}remark__exact': ''}) |
+                            Q(**{f'{prefix}remark__text': '-'}) |
+                            (Q(**{f'{prefix}remark__text': ''}) | Q(**{f'{prefix}remark__text__isnull': True})) & 
+                            (Q(**{f'{prefix}remark__tags': '[]'}) | Q(**{f'{prefix}remark__tags__isnull': True}) | Q(**{f'{prefix}remark__tags': ''}))
+                        )
+                        data = data.annotate(
+                            _sort_raw_tags=Coalesce(f'{prefix}remark__tags', Value(''), output_field=CharField()),
+                            _sort_raw_text=Coalesce(f'{prefix}remark__text', Value(''), output_field=CharField()),
+                        ).annotate(
+                            _sort_clean_tags=Replace(Replace(Replace(F('_sort_raw_tags'), Value('['), Value('')), Value(']'), Value('')), Value('\"'), Value('')),
+                        ).annotate(
+                            _is_empty_remark=Case(
+                                When(empty_cond, then=Value(1)),
+                                default=Value(0),
+                                output_field=IntegerField()
+                            ),
+                            _sortable_remark=Lower(
+                                Case(
+                                    When(empty_cond, then=Value('')),
+                                    When(~Q(_sort_clean_tags='') & ~Q(_sort_raw_text='') & ~Q(_sort_raw_text='-'), 
+                                         then=Concat('_sort_clean_tags', Value(' - '), '_sort_raw_text')),
+                                    When(~Q(_sort_clean_tags=''), then=F('_sort_clean_tags')),
+                                    default=F('_sort_raw_text'),
+                                    output_field=CharField()
+                                )
+                            )
+                        )
+                        if effective_sort_dir == 'desc':
+                            data = data.order_by('_is_empty_remark', '-_sortable_remark', '-id')
+                        else:
+                            data = data.order_by('_is_empty_remark', '_sortable_remark', 'id')
+                    else:
+                        expr = F(field) if isinstance(field, str) else field
+                        if effective_sort_dir == 'desc':
+                            order_field = expr.desc(nulls_last=True)
+                            secondary_field = '-id'
+                        else:
+                            order_field = expr.asc(nulls_last=True)
+                            secondary_field = 'id'
+                        data = data.order_by(order_field, secondary_field)
+        except Exception:
+            pass
+            
+    return data, sort_col, sort_dir
+
+
+# The remark choices of the order forms and of the Remark filter on the Order Detail page (one list for the filter,
+# the PAN CSV upload and anything new). The order-entry dropdown templates still carry their own copy of these texts.
+REMARK_PRESETS = [
+    "First Day Bidding - (FDB)",
+    "Second Day Bidding - (SDB)",
+    "Any Day Bidding - (ADB)",
+    "QIB Application",
+    "Shareholder Application",
+    "Profit Sharing",
+    "Subject to + Fix Charges Amount:",
+]
+REMARK_LEGACY_TAGS = ["First Day Bidding"]
+
+
+# The boxes of the allotment strip on Order Detail, as ?AllotmentFilter= names them (one at a time)
+ALLOTMENT_BOXES = {'allotted': Q(AllotedQty__gt=0), 'not_allotted': Q(AllotedQty=0), 'not_checked': Q(AllotedQty=None),
+                   'pan_errors': Q(AllotedQty=None)}
+
+
+def _allotment_box_q(box, error_pans):
+    """The rows of one box. A blank row is a PAN error when the registrar answered with a problem for its PAN, and not
+    checked otherwise. Those answers are kept by the browser, so their PANs are passed in."""
+    if box == 'pan_errors':
+        return ALLOTMENT_BOXES[box] & Q(OrderDetailPANNo__PANNo__in=error_pans)
+    if box == 'not_checked':
+        return ALLOTMENT_BOXES[box] & ~Q(OrderDetailPANNo__PANNo__in=error_pans)
+    return ALLOTMENT_BOXES[box]
+
+
+def _pan_list(values):
+    """Upper-case PANs out of whatever the browser sent; anything that is not a list gives none."""
+    return [str(value).strip().upper() for value in values] if isinstance(values, list) else []
+
+
+def order_detail_pan_errors(request, IPOid, Ordtyp):
+    """Remember, for this session, which PANs the browser holds a registrar error for, so the PAN Errors box can
+    filter the table on every page and after a reload."""
+    if not request.user.is_authenticated:
+        return JsonResponse({'status': 'error', 'message': 'Please log in again.'}, status=401)
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST only.'}, status=405)
+    try:
+        pans = sorted(set(_pan_list(json.loads(request.body).get('pans'))))
+    except (ValueError, AttributeError):
+        return JsonResponse({'status': 'error', 'message': 'A list of PANs is needed.'}, status=400)
+    key = f'pan_errors:{IPOid}:{Ordtyp}'
+    changed = request.session.get(key, []) != pans
+    if changed:
+        request.session[key] = pans
+    return JsonResponse({'status': 'success', 'changed': changed})
+
+
+def remark_in_q(field, raw_remarks):
+    """Q for "the JSON remark in `field` equals one of raw_remarks". Written as OR of exact matches because MySQL
+    does not match a JSON column against `__in` (SQLite does), while an exact match works on both."""
+    q = Q(pk__in=[])
+    for raw in raw_remarks:
+        q |= Q(**{field: raw})
+    return q
+
 
 def expiry_date_processor(request):
     if request.user.is_authenticated:
@@ -115,9 +331,115 @@ def expiry_date_processor(request):
         expiry_date = None
     return {'expiry_date': expiry_date}
 
-def isValidPAN(Z): 
-    Result=re.compile("[A-Za-z]{5}\d{4}[A-Za-z]{1}") 
-    return Result.match(Z) 
+PAN_PATTERN = re.compile(r"[A-Za-z]{5}\d{4}[A-Za-z]")
+
+
+def isValidPAN(Z):
+    """True for a whole PAN: 5 letters, 4 digits, 1 letter (e.g. ABCDE1234F)."""
+    return bool(Z) and PAN_PATTERN.fullmatch(str(Z).strip()) is not None
+
+# Investor types that can carry a separate Shareholder-quota application
+# (identified by "shareholder" in the Order remark).
+SHAREHOLDER_INVESTOR_TYPES = ('RETAIL', 'SHNI', 'BHNI')
+# Order Detail at page size "All": rows sent per chunk (the page asks for the next chunk when scrolled to the end)
+ORDER_DETAIL_CHUNK = 300
+
+
+def _model_field_errors(model, values):
+    """Check {field_name: value} against the model's own field rules (max_length, number type,
+    null / blank), the same rules the database enforces. Returns "<field>: <message>" strings."""
+    errors = []
+    for field_name, value in values.items():
+        field = model._meta.get_field(field_name)
+        try:
+            field.clean(value, None)
+        except ValidationError as e:
+            errors.append(f"{field.verbose_name}: {' '.join(e.messages)}")
+    return errors
+
+def _form_length_errors(model, post, fields):
+    """
+    Messages for form values that are longer than their database column.
+
+    `fields` is a list of (form key, model field name, label shown to the user).
+    SQLite (desktop app, tests) stores text of any length, but the production MySQL database rejects a
+    value longer than the column ("Data too long for column ..."). The setup forms saved whatever was
+    typed, so on the website an over-long IPO name, group name, address, remark, client name or
+    Client-ID answered "Server Error (500)". Checking against the model's own max_length gives the
+    same clear message in both databases and never truncates anything silently.
+    """
+    errors = []
+    for key, field_name, label in fields:
+        limit = model._meta.get_field(field_name).max_length
+        value = post.get(key) or ''
+        if limit and len(value) > limit:
+            errors.append(f"{label} can be at most {limit} characters (you entered {len(value)}).")
+    return errors
+
+
+# (form key, model field, label) of the free-text inputs of the three setup forms, for _form_length_errors
+_IPO_FORM_TEXT_FIELDS = [
+    ('name', 'IPOName', 'IPO name'), ('Remark', 'Remark', 'Remark'),
+    ('TotalIPOSzie', 'TotalIPOSzie', 'Total IPO size'),      # Add IPO form (the model's spelling)
+    ('TotalIPOSize', 'TotalIPOSzie', 'Total IPO size'),      # Edit IPO form
+    ('RetailPercentage', 'RetailPercentage', 'Retail percentage'),
+    ('SHNIPercentage', 'SHNIPercentage', 'SHNI percentage'), ('BHNIPercentage', 'BHNIPercentage', 'BHNI percentage'),
+]
+_GROUP_FORM_TEXT_FIELDS = [
+    ('GroupName', 'GroupName', 'Group name'), ('Address', 'Address', 'Address'), ('Remark', 'Remark', 'Remark'),
+    ('Email', 'Email', 'Email'), ('MobileNo', 'MobileNo', 'Mobile number'),
+]
+_CLIENT_FORM_TEXT_FIELDS = [('Name', 'Name', 'Client name'), ('ClientIdDpId', 'ClientIdDpId', 'Client-ID/DP-ID')]
+
+
+def _rows_per_page(page_size, default=50):
+    """
+    `page_size` as a usable rows-per-page number for Paginator.
+
+    The list pages take their page size from the request (and remember it in the session), then hand
+    it to Paginator. Anything that is not a positive whole number - "abc", "1.5", 0, -1 - made
+    Paginator raise (ValueError / ZeroDivisionError / EmptyPage) and the page answered HTTP 500.
+    Such a value now simply falls back to the default; the "All" choice is handled by the callers
+    before they get here.
+    """
+    try:
+        rows = int(str(page_size).strip())
+    except (TypeError, ValueError):
+        return default
+    return rows if rows > 0 else default
+
+
+def _default_order_group(user, IPOid):
+    """
+    The group name to pre-select on the BUY / SELL page, or None when the broker has no order yet.
+
+    This used to be `Order.objects.latest('id').OrderGroup.GroupName`: the newest order of ANY broker
+    in ANY IPO. On a shared server that is almost always somebody else's order, so the page was told
+    to pre-select another broker's group name: a name the broker does not have (nothing was
+    selected), or by coincidence one of theirs, and the other broker's group name was sent to the page.
+    Only the logged-in broker's own orders are looked at now.
+    """
+    own_orders = Order.objects.filter(user=user).select_related('OrderGroup')
+    latest = own_orders.filter(OrderIPOName_id=IPOid).order_by('-id').first() or own_orders.order_by('-id').first()
+    return latest.OrderGroup.GroupName if latest and latest.OrderGroup else None
+
+
+# Order categories that share the broker's Premium_Order_limit (premium shares on one IPO, BUY and SELL together)
+PREMIUM_LIMIT_CATEGORIES = ('Premium', 'CALL', 'PUT')
+
+
+def _premium_limit_error(user, IPOid, qty):
+    """The error message if `qty` more Premium / CALL / PUT shares would take the broker past their
+    Premium_Order_limit on this IPO, else None (also None when the broker has no such limit)."""
+    limit = CustomUser.objects.get(username=user).Premium_Order_limit
+    if limit is None:
+        return None
+    used = Order.objects.filter(user=user, OrderIPOName_id=IPOid, OrderCategory__in=PREMIUM_LIMIT_CATEGORIES
+                                ).aggregate(Sum('Quantity'))['Quantity__sum'] or 0
+    if int(used) + int(qty) > int(limit):
+        return f"You have reached the limit of {int(limit)} Premium shares QTY."
+    return None
+
 
 def format_remark(remark_json):
     """
@@ -156,7 +478,7 @@ def fetch_data_API(url):
     return None
 # @allowed_users(allowed_roles=['Broker'])
 @Broker_only
-def Home(request):
+def index(request):
     if request.user.is_anonymous:
         return redirect("/login")
     products = CurrentIpoName.objects.filter(user=request.user).order_by('-id')
@@ -439,7 +761,7 @@ def BigShareDropDown():
     global dropdown_dict
     for mirror in BIGSHARE_MIRRORS:
         try:
-            url = f'{mirror}/IPO_Status.html'
+            url = f'{mirror}/IPO_Status.html?cache_bust={int(time.time())}'
             response = requests.get(url, verify=True, timeout=10)
             if response.status_code == 200:
                 soup = BeautifulSoup(response.text, 'html.parser')
@@ -462,7 +784,15 @@ def PurvaDropDown():
     global dropdown_dict
     def getDropDown(url):
         try:
-            response = requests.get(url, verify=True)
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.9',
+                'Referer': 'https://www.purvashare.com/',
+                'Connection': 'keep-alive'
+            }
+            response = requests.get(url, headers=headers, verify='./pemfile/purvashare.pem', timeout=15)
+
             if response.status_code == 200:
                 return response.text
             else:
@@ -564,12 +894,12 @@ def MaashitlaDropDown():
     def getDropDown(url):
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            "Referer": "https://maashitla.com/allotment-status/public-issues",
+            "Referer": "https://maashitla.com/",
             "Origin": "https://maashitla.com",
             "Accept": "application/json, text/plain, */*",
         }
         try:
-            response = requests.get(url, headers=headers, timeout=15, verify=False)
+            response = requests.get(url, headers=headers, timeout=15, verify=True)
             if response.status_code == 200:
                 return response.json()
             else:
@@ -578,17 +908,17 @@ def MaashitlaDropDown():
             print(f"Error: {e}")
             return None
 
-    url = 'https://api.maashitla.com/api/public-issue/companies'
+    url = 'https://api.maashitla.com/api/company-directory'
     json_data = getDropDown(url)
-
     if json_data:
-        items = json_data.get("data", json_data) if isinstance(json_data, dict) else json_data
+        items = json_data.get("companies", json_data) if isinstance(json_data, dict) else json_data
+        
         if isinstance(items, list):
             data = []
             data2 = []
             for item in items:
                 if isinstance(item, dict):
-                    cid = str(item.get("company_id") or item.get("companyId") or item.get("company_name") or "").strip()
+                    cid = str(item.get("company_slug") or item.get("companyId") or item.get("company_name") or "").strip()
                     title = str(item.get("company_name") or item.get("companyTitle") or item.get("name") or "").strip()
                     if cid and title:
                         data.append(title)
@@ -769,11 +1099,18 @@ def get_options(request):
     
     if str(is_premium_user) == 'True':
         ipo_register_value = request.GET.get('ipo_register')
-        DropDown = get_iponame_Dropdown(ipo_register_value)
+        # get_iponame_Dropdown only knows the registrar names of the dropdown and returns None for
+        # anything else (no parameter, a blank choice, an unknown name). `None.get(...)` then raised
+        # AttributeError -> HTTP 500. No registrar means no IPO names: answer an empty list, which is
+        # what the page's JavaScript expects for "nothing to show".
+        DropDown = get_iponame_Dropdown(ipo_register_value) or {}
         options = DropDown.get(ipo_register_value, [])
         return JsonResponse(options, safe=False)
     else:
-        return None
+        # A Django view must return a response. `return None` here made Django raise
+        # "The view didn't return an HttpResponse object" (HTTP 500) for every broker without
+        # allotment access. Say clearly that the feature is not enabled for this account.
+        return JsonResponse({'error': 'Allotment check is not enabled for this account.'}, status=403)
 
 # @sync_to_async
 # def bulk_create_or_update(entries):
@@ -840,6 +1177,43 @@ async def linkin_token(session, url,ssl_context,retries=3, timeout=5):
                 attempt = attempt + 1
             
 
+# Progress of a registrar check ("Check Allotment"): each PAN that is answered adds one byte to a small file named
+# by the user and an id the page made up, which the page reads through /allotment-progress. A file, not a variable,
+# so it works when the web server runs more than one process.
+_allotment_progress_file = contextvars.ContextVar('allotment_progress_file', default=None)
+
+
+def _progress_path(user_id, job):
+    if not re.fullmatch(r'[0-9a-z]{8,40}', job or ''):
+        return None
+    return os.path.join(tempfile.gettempdir(), f'ipo-allotment-{user_id}-{job}')
+
+
+def counts_progress(fetch):
+    """Counts one PAN as checked when `fetch` (a registrar's one-PAN lookup) is over, whatever its outcome."""
+    @functools.wraps(fetch)
+    async def counted(*args, **kwargs):
+        try:
+            return await fetch(*args, **kwargs)
+        finally:
+            path = _allotment_progress_file.get()
+            if path:
+                try:
+                    with open(path, 'ab') as f:
+                        f.write(b'.')
+                except OSError:
+                    pass                        # the percentage is not worth failing the check for
+    return counted
+
+
+def allotment_progress(request, job):
+    if not request.user.is_authenticated:
+        return JsonResponse({'done': 0}, status=401)
+    path = _progress_path(request.user.id, job)
+    return JsonResponse({'done': os.path.getsize(path) if path and os.path.exists(path) else 0})
+
+
+@counts_progress
 async def Linkin_fetch_allotment(user,session, selected_key, panno, result,IPOid,OrderType,ssl_context,retries=3, timeout=5):
     
     # def update_database(user, IPOid, panno, shares_alloted,OrderType):
@@ -1042,6 +1416,7 @@ async def linkin_allotment(user,IPOid,OrderType,ipo_register,ipo_name,Data):
     
     return response
 
+@counts_progress
 async def Kfintech_fetch_allotment(user, headers, panno,ssl_context, result,IPOid,OrderType,retries=3, timeout=5):
     url = 'https://0uz601ms56.execute-api.ap-south-1.amazonaws.com/prod/api/query?type=pan'
     for attempt in range(retries):
@@ -1148,16 +1523,27 @@ async def Kfintech_allotment(user,IPOid,OrderType,ipo_register,ipo_name,Data):
     
     return response        
 
-async def BigShare_fetch_allotment(session, user, selected_value, panno, result, IPOid, OrderType, pan_index=0, max_retries=5):
-    result['PAN'] = panno
-    result['DPID'] = None
-    result['APPLICATION_NO'] = None
-    result['Name'] = None
-    result['APPLIED'] = None
-    result['QTY'] = None
-    result['STATUS'] = 'FAILED'
-    result['REMRAK'] = 'ERROR'
-    result['REMARK'] = 'ERROR'
+@counts_progress
+async def BigShare_fetch_allotment(
+    session,
+    user,
+    selected_value,
+    panno,
+    result,
+    IPOid,
+    OrderType,
+    pan_index=0,
+    max_retries=5,
+):
+    result["PAN"] = panno
+    result["DPID"] = None
+    result["APPLICATION_NO"] = None
+    result["Name"] = None
+    result["APPLIED"] = None
+    result["QTY"] = None
+    result["STATUS"] = "FAILED"
+    result["REMRAK"] = "ERROR"
+    result["REMARK"] = "ERROR"
 
     for attempt in range(max_retries):
         mirror = BIGSHARE_MIRRORS[(pan_index + attempt) % len(BIGSHARE_MIRRORS)]
@@ -1165,61 +1551,54 @@ async def BigShare_fetch_allotment(session, user, selected_value, panno, result,
         proxy = f"http://{DATAIMPULSE_USER}__cr.in__session.{session_id}:{DATAIMPULSE_PASS}@{DATAIMPULSE_GW}"
 
         headers = {
-            'Referer': f"{mirror}/IPO_Status.html",
-            'Origin': mirror,
-            'Content-Type': 'application/json; charset=UTF-8',
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+            "Referer": f"{mirror}/IPO_Status.html",
+            "Origin": mirror,
+            "Content-Type": "application/json; charset=UTF-8",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         }
 
         try:
-            # 1. Fetch Captcha Challenge via Proxy
-            captcha_url = f"{mirror}/Captcha.ashx"
-            async with session.get(captcha_url, headers=headers, proxy=proxy, timeout=aiohttp.ClientTimeout(total=15)) as cap_resp:
-                if cap_resp.status == 429 or cap_resp.status != 200:
-                    continue
-                cap_data = await cap_resp.json(content_type=None)
-                cap_token = cap_data.get('token') or cap_data.get('Token') or ''
-                cap_image = cap_data.get('image') or cap_data.get('Image') or ''
-                img_b64 = cap_image.split(',', 1)[1] if ',' in cap_image else cap_image
-
-            # 2. Solve Captcha via fast local in-memory ONNX solver (~2-4ms)
-            captcha_text = ""
-            if img_b64:
-                try:
-                    img_bytes = base64.b64decode(img_b64)
-                    captcha_text = solve_6digit_numeric_captcha(img_bytes)
-                except Exception:
-                    pass
-
-            # Guard: If captcha was not solved, retry challenge
-            if not captcha_text:
-                continue
-
             # 3. Post Allotment Request via the SAME unique residential IP session
             post_url = f"{mirror}/Data.aspx/FetchIpodetails"
             req_payload = {
-                'Applicationno': '',
-                'Company': str(selected_value),
-                'SelectionType': 'PN',
-                'PanNo': panno,
-                'txtcsdl': '',
-                'txtDPID': '',
-                'txtClId': '',
-                'ddlType': '0',
-                'lang': 'en',
-                'CaptchaToken': cap_token,
-                'CaptchaAnswer': captcha_text,
-                'ResultToken': ''
+                "Applicationno": "",
+                "Company": str(selected_value),
+                "SelectionType": "PN",
+                "PanNo": panno,
+                "txtcsdl": "",
+                "txtDPID": "",
+                "txtClId": "",
+                "ddlType": "0",
+                "lang": "en"
             }
 
-            async with session.post(post_url, data=json.dumps(req_payload), headers=headers, proxy=proxy, timeout=aiohttp.ClientTimeout(total=15)) as response:
-                if response.status == 429:
+            async with session.post(
+                post_url,
+                data=json.dumps(req_payload),
+                headers=headers,
+                proxy=proxy,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as response:
+                if response.status in (429, 503):
+                    await asyncio.sleep(1.2)
                     continue
 
-                res_data = await response.json(content_type=None)
+                try:
+                    res_data = await response.json(content_type=None)
+                except Exception:
+                    try:
+                        raw_text = await response.text()
+                        res_data = json.loads(raw_text)
+                    except Exception:
+                        await asyncio.sleep(0.5)
+                        continue
 
             # 4. Parse response
-            d_val = res_data.get('d') if isinstance(res_data, dict) and 'd' in res_data else res_data
+            d_val = (
+                res_data.get("d")
+                if isinstance(res_data, dict) and "d" in res_data
+                else res_data
+            )
             if isinstance(d_val, str):
                 try:
                     d_val = json.loads(d_val)
@@ -1227,55 +1606,91 @@ async def BigShare_fetch_allotment(session, user, selected_value, panno, result,
                     pass
 
             if isinstance(d_val, dict):
-                status_code_str = str(d_val.get('Status', '')).upper()
-                msg_str = str(d_val.get('Message', '')).lower()
+                status_code_str = str(d_val.get("Status", "")).upper()
+                msg_str = str(d_val.get("Message", "")).lower()
+                dpid_str = str(d_val.get("DPID", ""))
 
                 # Check if Bigshare rejected the captcha
-                if status_code_str == 'CAPTCHA' or 'captcha' in msg_str:
+                if status_code_str == "CAPTCHA" or "captcha" in msg_str:
+                    await asyncio.sleep(0.5)
                     continue
 
-                result['DPID'] = d_val.get('DPID')
-                result['APPLICATION_NO'] = d_val.get('APPLICATION_NO')
-                result['Name'] = d_val.get('Name')
-                result['APPLIED'] = d_val.get('APPLIED')
-                alloted1 = d_val.get('ALLOTED')
+                # Rate limit / WARMING status codes in body
+                if status_code_str in ("RATELIMIT", "WARMING"):
+                    await asyncio.sleep(1.5)
+                    continue
 
-                # Genuine NOT FOUND check
-                if status_code_str == 'NOTFOUND' or result['DPID'] == "No data found":
-                    result['QTY'] = 0
-                    result['STATUS'] = 'NOT_FOUND'
-                    result['REMRAK'] = 'DONE'
-                    result['REMARK'] = 'DONE'
+                # Genuine NOT FOUND / No Record checks
+                if (
+                    status_code_str == "NOTFOUND"
+                    or dpid_str == "No data found"
+                    or "no record found" in msg_str
+                    or "no data found" in msg_str
+                    or "please enter valid" in dpid_str.lower()
+                    or "invalid" in msg_str
+                ):
+                    result["QTY"] = 0
+                    result["STATUS"] = "NOT_FOUND"
+                    result["REMRAK"] = "DONE"
+                    result["REMARK"] = "DONE"
                     return result
 
-                # Record was found
-                if result['Name'] or alloted1:
-                    if alloted1 == "NON-ALLOTTE":
-                        alloted1 = 0
+                # Check for nested Records array (Bigshare format)
+                target_record = d_val
+                if (
+                    isinstance(d_val.get("Records"), list)
+                    and len(d_val["Records"]) > 0
+                ):
+                    for rec in d_val["Records"]:
+                        if isinstance(rec, dict) and (
+                            rec.get("Name")
+                            or rec.get("APPLICATION_NO")
+                            or rec.get("ALLOTED")
+                        ):
+                            target_record = rec
+                            break
 
-                    if alloted1 not in ('', None):
-                        try:
-                            qty_val = int(alloted1)
-                            result['QTY'] = qty_val
-                            result['STATUS'] = 'ALLOTTED' if qty_val > 0 else 'NON_ALLOTTED'
-                        except ValueError:
-                            result['QTY'] = alloted1
-                            result['STATUS'] = 'NON_ALLOTTED'
+                # Extract allotment details
+                result["DPID"] = target_record.get("DPID")
+                result["APPLICATION_NO"] = target_record.get("APPLICATION_NO")
+                result["Name"] = target_record.get("Name")
+                result["APPLIED"] = target_record.get("APPLIED")
+                alloted1 = target_record.get("ALLOTED")
+
+                # Record found evaluation
+                if (
+                    result["Name"]
+                    or result["APPLICATION_NO"]
+                    or alloted1 is not None
+                ):
+                    alloted_clean = str(alloted1 or "").strip()
+                    if (
+                        not alloted_clean
+                        or alloted_clean.upper() == "NON-ALLOTTE"
+                    ):
+                        qty_val = 0
                     else:
-                        result['QTY'] = 0
-                        result['STATUS'] = 'NON_ALLOTTED'
+                        try:
+                            qty_val = int(alloted_clean)
+                        except ValueError:
+                            qty_val = 0
 
-                    result['REMRAK'] = 'DONE'
-                    result['REMARK'] = 'DONE'
+                    result["QTY"] = qty_val
+                    result["STATUS"] = "ALLOTTED" if qty_val > 0 else "NON_ALLOTTED"
+                    result["REMRAK"] = "DONE"
+                    result["REMARK"] = "DONE"
                     return result
 
-                # If name is blank and status not explicitly NOTFOUND, retry
+                # Inconclusive response, retry on next mirror
+                await asyncio.sleep(0.5)
                 continue
 
         except (asyncio.TimeoutError, aiohttp.ClientError):
-            pass
+            await asyncio.sleep(0.5)
+            continue
         except Exception:
-            break
+            await asyncio.sleep(0.5)
+            continue
 
     return result
 
@@ -1288,7 +1703,6 @@ async def BigShare_allotment(user, IPOid, OrderType, ipo_register, ipo_name, Dat
     selected_text = ipo_name
     selected_value = IPO_options_dict.get(selected_text, "")
 
-    print(f"[BigShare] Checking {data_length} PANs for '{selected_text}' (Company ID: {selected_value})...")
 
     # Pre-warm local ONNX OCR model into RAM
     get_ocr()
@@ -1334,7 +1748,6 @@ async def BigShare_allotment(user, IPOid, OrderType, ipo_register, ipo_name, Dat
     non_allotted_count = sum(1 for r in results if r.get('STATUS') == 'NON_ALLOTTED')
     not_found_count = sum(1 for r in results if r.get('STATUS') == 'NOT_FOUND')
     failed_count = sum(1 for r in results if r.get('STATUS') == 'FAILED')
-    print(f"[BigShare] Completed {len(results)} PANs: {allotted_count} Allotted, {non_allotted_count} Non-Allotted, {not_found_count} Not Found, {failed_count} Errors.")
 
     # Build and return Excel file
     df = pd.DataFrame(results)
@@ -1363,6 +1776,7 @@ async def fetch_csrf_token(session, url,retries=3, timeout=5):
         except (asyncio.TimeoutError, aiohttp.ClientError) as e:
             print(f"Retrying... (Attempt {attempt + 1}/{retries})")
  
+@counts_progress
 async def Purva_fetch_allotment(connector, user, selected_value, panno, result, IPOid, OrderType, ssl_context, retries=3, timeout=5):
     for attempt in range(retries):
         tknurl = 'https://www.purvashare.com/investor-service/ipo-query'
@@ -1388,10 +1802,9 @@ async def Purva_fetch_allotment(connector, user, selected_value, panno, result, 
                     'company_id': selected_value,
                     'applicationNumber': '',
                     'panNumber': panno,
-                    'submit': 'Search'
                 }
-                
-                async with local_session.post(url, data=myobj, ssl=ssl_context) as response:
+
+                async with local_session.post(url, data=myobj, ssl=False) as response:
                     soup = await asyncio.wait_for(response.text(), timeout)
                     await asyncio.sleep(2)
                     soup = BeautifulSoup(soup, 'html.parser')
@@ -1438,6 +1851,7 @@ async def Purva_fetch_allotment(connector, user, selected_value, panno, result, 
                     result['REMRAK'] = 'DONE'
                     return result
         except (asyncio.TimeoutError, aiohttp.ClientError) as e:
+            traceback.print_exc()
             print(f"ConnectionError for PAN {panno}. Retrying... (Attempt {attempt + 1}/{retries})")
 
         except Exception as e:
@@ -1535,10 +1949,10 @@ async def solve_captcha(captcha_image_data):
     response = requests.get(cap_pre_url, data=dataa)
     response = response.json()
     stqw = response['body']
-    print(stqw)
     
     return stqw
     
+@counts_progress
 async def Integrated_fetch_allotment(user, selected_value, panno, result, IPOid, OrderType, ssl_context, pan_index=0, max_retries=4):
     result['PAN'] = panno
     result['DPID'] = ''
@@ -1690,7 +2104,6 @@ async def Integrated_allotment(user, IPOid, OrderType, ipo_register, ipo_name, D
     selected_text = ipo_name
     selected_value = IPO_options_dict.get(selected_text, "")
 
-    print(f"[Integrated] Checking {data_length} PANs for '{selected_text}' (Company Code: {selected_value})...")
 
     # Pre-warm local ONNX OCR model into RAM
     get_ocr()
@@ -1739,7 +2152,6 @@ async def Integrated_allotment(user, IPOid, OrderType, ipo_register, ipo_name, D
     non_allotted_count = sum(1 for r in results if r.get('STATUS') == 'NON_ALLOTTED')
     not_found_count = sum(1 for r in results if r.get('STATUS') == 'NOT_FOUND')
     failed_count = sum(1 for r in results if r.get('STATUS') == 'FAILED' or r.get('REMARK') == 'ERROR')
-    print(f"[Integrated] Completed {len(results)} PANs: {allotted_count} Allotted, {non_allotted_count} Non-Allotted, {not_found_count} Not Found, {failed_count} Errors.")
 
     df = pd.DataFrame(results)
     IPO_name = ipo_name or "Integrated IPO"
@@ -1755,46 +2167,46 @@ async def Integrated_allotment(user, IPOid, OrderType, ipo_register, ipo_name, D
 
     return response
 
+@counts_progress
 async def Maashitla_fetch_allotment(user, session, myobj, panno, result, IPOid, OrderType, ssl_context=None, retries=3, timeout=15):
     company_name = myobj.get('company_name') or myobj.get('company', '')
     company_id = myobj.get('company_id', '')
 
-    url = 'https://api.maashitla.com/api/public-issue/search'
-    params = {
-        'company_name': company_name,
-        'company_id': company_id,
-        'pan': panno,
-    }
+    slug = company_id if (company_id and '-' in company_id and not company_id.isdigit()) else re.sub(r'[^a-z0-9]+', '-', company_name.lower()).strip('-')
+
+    # Primary API: live AWS endpoint used on maashitla.com
+    url = f'https://pnjbvxj6md.execute-api.ap-south-1.amazonaws.com/prod/check/{slug}'
+    params = {'pan': panno}
 
     for attempt in range(retries):
         try:
             async with session.get(url, params=params, ssl=False) as response:
                 if response.status == 200:
                     res_json = await response.json(content_type=None)
-
+                    
                     data_block = None
                     if isinstance(res_json, dict):
-                        if "data" in res_json and res_json["data"]:
+                        if res_json.get("name"):
+                            data_block = res_json
+                        elif "data" in res_json and res_json["data"]:
                             data_block = res_json["data"]
-                        elif res_json.get("success") is True and "data" in res_json:
-                            data_block = res_json.get("data")
-                        elif any(k in res_json for k in ["name", "applicant_name", "shares_applied", "shares_alloted", "shares_allotted"]):
+                        elif any(k in res_json for k in ["applicant_name", "shares_applied", "shares_alloted", "shares_allotted"]):
                             data_block = res_json
                     elif isinstance(res_json, list) and len(res_json) > 0:
                         data_block = res_json
 
                     if data_block:
                         item = data_block[0] if isinstance(data_block, list) else data_block
-
+                        
                         name = item.get("name") or item.get("applicant_name") or ""
                         appl_no = item.get("application_no") or item.get("applicationNumber") or ""
                         dpid = item.get("dpid_client_id") or item.get("dematAccountNumber") or ""
-
+                        
                         try:
                             share_applied = int(item.get("shares_applied") or item.get("shareApplied") or 0)
                         except Exception:
                             share_applied = item.get("shares_applied") or item.get("shareApplied") or 0
-
+                            
                         try:
                             allotted_val = (
                                 item.get("shares_allotted")
@@ -1818,7 +2230,7 @@ async def Maashitla_fetch_allotment(user, session, myobj, panno, result, IPOid, 
                         result['Name'] = name
                         result['Applied'] = share_applied
                         result['QTY'] = share_allotted
-                        result['REMRAK'] = 'DONE'
+                        result['REMARK'] = 'DONE'
 
                         if name and name != '':
                             if isinstance(share_allotted, int) and share_allotted >= 0:
@@ -1826,17 +2238,21 @@ async def Maashitla_fetch_allotment(user, session, myobj, panno, result, IPOid, 
                         return result
                     else:
                         result['QTY'] = 'Records Not Found...!!!'
-                        result['REMRAK'] = 'DONE'
+                        result['REMARK'] = 'DONE'
                         return result
+                elif response.status == 404:
+                    result['QTY'] = 'Records Not Found...!!!'
+                    result['REMARK'] = 'DONE'
+                    return result
         except aiohttp.ClientConnectionError:
             print(f"ConnectionError for PAN {panno}. Retrying... (Attempt {attempt + 1}/{retries})")
         except Exception as e:
             if attempt == retries - 1:
-                result['REMRAK'] = "ERROR"
+                result['REMARK'] = "ERROR"
                 return result
         await asyncio.sleep(0.5)
 
-    result['REMRAK'] = 'ERROR'
+    result['REMARK'] = 'ERROR'
     return result
 
 async def Maashitla_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data):
@@ -1905,6 +2321,7 @@ async def Maashitla_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Dat
     
     return response
 
+@counts_progress
 async def SkyLine_fetch_allotment(user, connector, myobj, panno, result, IPOid, OrderType, retries=3, timeout=5):
     url = 'https://www.skylinerta.com/display_application.php'
     company_val = myobj.get('company') or myobj.get('app')
@@ -2077,6 +2494,7 @@ async def SkyLine_allotment(user,IPOid,OrderType,ipo_register,ipo_name,Data):
     
     return response        
 
+@counts_progress
 async def Cambridge_fetch_allotment(user,panno,result,IPOid,OrderType,selected_value,ssl_context,retries=3, timeout=5):
     for attempt in range(retries):
         try:
@@ -2244,6 +2662,7 @@ async def Cambridge_allotment(user,IPOid,OrderType,ipo_register,ipo_name,Data):
     
     return response        
             
+@counts_progress
 async def Mas_fetch_allotment(user, panno, result, IPOid, OrderType, selected_value, session, retries=3, timeout=10):
     url = f"https://www.masserv.com/{selected_value}"
     payload = {
@@ -2351,6 +2770,7 @@ async def Mas_allotment(user, IPOid, OrderType, ipo_register, ipo_name, Data):
     
     return response
 
+@counts_progress
 async def MudraRTA_fetch_allotment(user, panno, result, IPOid, OrderType, selected_value, session, retries=3, timeout=10):
     # selected_value is the app_id extracted from ipo.php
     url = f"https://mudrarta.com/display_application.php?app={selected_value}"
@@ -2486,19 +2906,32 @@ async def MudraRTA_allotment(user, IPOid, OrderType, ipo_register, ipo_name, Dat
     return response
 
 def get_pancards(request, IPOid,OrderType,group=None,IPOType=None,InvestType=None,Rate='All'):
+    # This view has no decorator. A POST without a session reached the queries below with
+    # user=AnonymousUser, which the ORM cannot filter on (TypeError -> HTTP 500). Refuse it with the
+    # same 401 JSON the view already uses for non-POST requests (the caller is a fetch(), so JSON
+    # is more useful than a redirect to the login page).
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': 'User not authenticated'}, status=401)
     if request.method == 'POST':
         Pan_chck =  request.POST.get('Pannocheck', '')
+        # Only these two scopes exist in the page's dropdown. With anything else (or no value) neither
+        # branch below ran, `entry` was never assigned and the first use raised UnboundLocalError
+        # (HTTP 500). Reject an unknown scope up front instead.
+        scopes = {'All Record': None, 'Pending': 'not_checked', 'Allotted': 'allotted', 'Not Allotted': 'not_allotted',
+                  'PAN Errors': 'pan_errors', 'Not Checked': 'not_checked'}
+        if Pan_chck not in scopes:
+            return JsonResponse({'error': f"Pannocheck must be one of: {', '.join(scopes)}."}, status=400)
         Data = []
         Gp_Name =  group
         IPOTypefilter =  IPOType
         InvestorTypeFilter =  InvestType
-        if Pan_chck == 'All Record':
-            entry =  OrderDetail.objects.filter(
-                    user=request.user, Order__OrderIPOName_id=IPOid ,Order__OrderType=OrderType)
-        
-        elif Pan_chck == 'Pending':
-            entry =  OrderDetail.objects.filter(
-                    user=request.user, Order__OrderIPOName_id=IPOid ,Order__OrderType=OrderType,AllotedQty__isnull=True)
+        entry = OrderDetail.objects.filter(user=request.user, Order__OrderIPOName_id=IPOid, Order__OrderType=OrderType)
+        if scopes[Pan_chck]:
+            try:
+                error_pans = _pan_list(json.loads(request.POST.get('error_pans') or '[]'))
+            except ValueError:
+                error_pans = []
+            entry = entry.filter(_allotment_box_q(scopes[Pan_chck], error_pans))
         
         if Gp_Name == 'All' and IPOTypefilter == 'All' and InvestorTypeFilter == 'All':
             pass
@@ -2528,19 +2961,40 @@ def get_pancards(request, IPOid,OrderType,group=None,IPOType=None,InvestType=Non
         
         if Rate != 'All' and is_valid_queryparam(Rate):
             entry = entry.filter(Order__Rate=float(Rate))
-        
+
+        remark = request.POST.get('RemarkFilterValue') or 'All'                      # as the table's Remark filter
+        if remark != 'All':
+            raws = [raw for raw in entry.exclude(Order__remark__isnull=True).values_list('Order__remark', flat=True).distinct()
+                    if format_remark(raw) == remark]
+            entry = entry.filter(remark_in_q('Order__remark', raws) if raws else Q(Order__remark__icontains=remark))
         
         if entry is not None and entry.exists():
             for order_detail in entry:
                 if order_detail.OrderDetailPANNo and order_detail.OrderDetailPANNo.PANNo:
                     Data.append(order_detail.OrderDetailPANNo.PANNo)       
         
-        return JsonResponse({'pancards': list(Data)})
+        return JsonResponse({'pancards': list(dict.fromkeys(Data))})      # each PAN once
     return JsonResponse({'error': 'User not authenticated'}, status=401)
     
     
+def _recalculate_after_allotment(IPOid, user, OrderType):
+    """The registrar helpers store the allotted quantity (update_database) but not the amounts that depend on it; the
+    Status / Billing pages add up the stored Order.Amount, so without this they showed allotted shares with a 0 amount."""
+    order_ids = list(Order.objects.filter(user=user, OrderIPOName_id=IPOid, OrderType=OrderType).values_list('id', flat=True))
+    if order_ids:
+        panupload_calculate(IPOid, user.id, order_ids)
+
+
 def IPO_Allotment(request,IPOid,OrderType,group=None,IPOType=None,InvestType=None,Rate='All'):
+    # No decorator here either: a visitor's POST got as far as
+    # CustomUser.objects.get(username=request.user) with AnonymousUser and crashed with
+    # DoesNotExist (HTTP 500). Send logged-out visitors to the login page like the other pages do.
+    if not request.user.is_authenticated:
+        messages.error(request, 'Your session is expired. Please log in again.')
+        return redirect("/login")
     if request.method == "POST":
+        if getattr(settings, 'IS_EXE', False) and request.user and request.user.is_authenticated:
+            trigger_background_db_upload(request.user.username)              
         ipo_register =  request.POST.get('ipo_register', '')
         ipo_name =  request.POST.get('secondary_dropdown', '')
         Pan_chck =  request.POST.get('Pannocheck', '')
@@ -2552,66 +3006,102 @@ def IPO_Allotment(request,IPOid,OrderType,group=None,IPOType=None,InvestType=Non
         
         if str(is_premium_user) == 'True':
             Data = panlist
+            _allotment_progress_file.set(_progress_path(request.user.id, request.POST.get('progress_id', '')))
             
             if ipo_register == 'Linkin':
                 user = request.user
-                response = asyncio.run(linkin_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(linkin_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
                 
             elif ipo_register == 'Cambridge':
                 user = request.user
                 now_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                response = asyncio.run(Cambridge_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(Cambridge_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
                 
             elif ipo_register == 'Kfintech':
                 user = request.user
-                response = asyncio.run(Kfintech_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(Kfintech_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
             
             elif ipo_register == 'BigShare':
                 user = request.user
-                response = asyncio.run(BigShare_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(BigShare_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
                 
             elif ipo_register == 'Purva':
                 user = request.user
-                response = asyncio.run(Purva_allotment(user, IPOid, OrderType, ipo_register, ipo_name ,Data))
+                response = run_async_with_fresh_db(Purva_allotment(user, IPOid, OrderType, ipo_register, ipo_name ,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
                     
             elif ipo_register == 'SkyLine':
                 user = request.user
-                response = asyncio.run(SkyLine_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(SkyLine_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
             
             elif ipo_register == 'Integrated':
                 user = request.user
-                response = asyncio.run(Integrated_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(Integrated_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
     
             elif ipo_register == 'Maashitla':
                 user = request.user
-                response = asyncio.run(Maashitla_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(Maashitla_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
             
             elif ipo_register == 'Mas':
                 user = request.user
-                response = asyncio.run(Mas_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(Mas_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
 
             elif ipo_register == 'MudraRTA':
                 user = request.user
-                response = asyncio.run(MudraRTA_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                response = run_async_with_fresh_db(MudraRTA_allotment(user, IPOid, OrderType, ipo_register, ipo_name,Data))
+                _recalculate_after_allotment(IPOid, user, OrderType)
                 return response
     
     return redirect(f"/{IPOid}/OrderDetail/{OrderType}/All/All/All")
 
 #  Allotment Check End ----!>
+
+# The shortest password the sign-up page accepts (see the "Password must be between 6 and 12
+# characters" check in the signup view). The change-password forms use the same minimum.
+MIN_PASSWORD_LENGTH = 6
+
+
+def _new_password_error(new_password):
+    """
+    The message to show when `new_password` may not be used, or None when it is fine.
+
+    Both change-password views only compared "new" with "confirm". Two blank fields are equal, so the
+    account was saved with an EMPTY password (anyone who knows the username can then log in with no
+    password), and a one-character password was accepted as well. The HTML `required` attribute does
+    not help: it is only checked by the browser, not for a request sent directly.
+    """
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        return f'Password must be at least {MIN_PASSWORD_LENGTH} characters.'
+    return None
+
+
 @allowed_users(allowed_roles=['Broker'])
 def ChangePassword(request):
     if request.method == "POST":
         NewPassword = request.POST.get('NewPassword', '')
         ConfirmPassword = request.POST.get('ConfirmPassword', '')
+        # Refuse a blank / too short password before anything is saved (see _new_password_error).
+        password_error = _new_password_error(NewPassword)
+        if password_error:
+            messages.error(request, password_error)
+            return redirect("/")
         if NewPassword == ConfirmPassword:
             u = User.objects.get(username__exact=request.user)
             u.set_password(ConfirmPassword)
@@ -2637,6 +3127,11 @@ def Changepassword(request):
     if request.method == "POST":
         NewPassword = request.POST.get('NewPassword', '')
         ConfirmPassword = request.POST.get('ConfirmPassword', '')
+        # Refuse a blank / too short password before anything is saved (see _new_password_error).
+        password_error = _new_password_error(NewPassword)
+        if password_error:
+            messages.error(request, password_error)
+            return redirect("/")
         if NewPassword == ConfirmPassword:
             u = CustomUser.objects.get(username =request.user)
             u.set_password(ConfirmPassword)
@@ -2680,14 +3175,57 @@ def IPOSETUP(request):
     except:
         page_size = request.session.get('Ip_page_size', 50)
     
+    sort_mapping = {
+        2: Lower(Trim('IPOName')),
+        3: 'IPOType',
+        4: 'IPOPrice',
+        5: 'PreOpenPrice',
+        6: 'LotSizeRetail',
+        7: 'LotSizeSHNI',
+        8: 'LotSizeBHNI',
+        9: 'TotalIPOSzie',
+        10: 'RetailPercentage',
+        11: 'BHNIPercentage',
+        12: 'SHNIPercentage',
+        13: 'Remark'
+    }
+    products, sort_col, sort_dir = apply_global_sorting(
+        products, request, sort_mapping, default_sort=Lower(Trim('IPOName'))
+    )
+    
+    # POST from the search box / sort form, GET from the page links (so page 2 keeps the search)
+    SearchQuery = (request.POST.get('SearchQuery') or request.GET.get('SearchQuery') or '').strip()
+
+    if SearchQuery:
+        products = products.annotate(
+            ipoprice_str=Cast('IPOPrice', CharField()),
+            preopenprice_str=Cast('PreOpenPrice', CharField()),
+            lotretail_str=Cast('LotSizeRetail', CharField()),
+            lotshni_str=Cast('LotSizeSHNI', CharField()),
+            lotbhni_str=Cast('LotSizeBHNI', CharField())
+        ).filter(
+            Q(IPOName__icontains=SearchQuery) |
+            Q(IPOType__icontains=SearchQuery) |
+            Q(ipoprice_str__icontains=SearchQuery) |
+            Q(preopenprice_str__icontains=SearchQuery) |
+            Q(lotretail_str__icontains=SearchQuery) |
+            Q(lotshni_str__icontains=SearchQuery) |
+            Q(lotbhni_str__icontains=SearchQuery) |
+            Q(TotalIPOSzie__icontains=SearchQuery) |
+            Q(RetailPercentage__icontains=SearchQuery) |
+            Q(BHNIPercentage__icontains=SearchQuery) |
+            Q(SHNIPercentage__icontains=SearchQuery) |
+            Q(Remark__icontains=SearchQuery)
+        )
+
     Data=[]
     if page_size == 'All':
         all_rows = True
-        paginator = Paginator(products,len(products))
+        paginator = Paginator(products,len(products) if len(products) > 0 else 1)
         page_number = request.GET.get('page','1')
         page_obj = paginator.get_page(page_number)
     else:
-        paginator = Paginator(products, page_size)
+        paginator = Paginator(products, _rows_per_page(page_size))
         page_number = request.GET.get('page','1')
         page_obj = paginator.get_page(page_number)
     if products is not None and products.exists():
@@ -2716,8 +3254,7 @@ def IPOSETUP(request):
     df = pd.DataFrame.from_records(Data)
     html_table = "<table >\n"
     html_table = "<thead><tr style='text-align: center;white-space: nowrap; width:100%' >"
-    html_table += "<th scope='col' style='width:30px;'><input type='checkbox' id='selectAll'></th>"
-    html_table += "<th scope='col' style='width:90px;'>Sr No. &nbsp;</th>"
+    html_table += "<th scope='col' style='width:90px;'><input type='checkbox' id='selectAll' style='margin-right: 8px; vertical-align: middle;' onclick='event.stopPropagation();'>Sr No. &nbsp;</th>"
     html_table += "<th scope='col'>Name &nbsp;</th>"
     html_table += "<th scope='col'>IPO Type &nbsp;</th>"
     html_table += "<th scope='col'>IPO Price &nbsp;</th>"
@@ -2736,9 +3273,11 @@ def IPOSETUP(request):
 
     for i, row in df.iterrows():
         html_table += "<tr style='text-align: center;'>"
-        html_table += f"<td><input type='checkbox' class='row-checkbox' value='{row.id}'></td>"
-        html_table += f"<td>{row.sr_no}</td>"
-        html_table += f"<td><a <a href='/{row.id}/Order'>{row.IPOName}</a></td>"
+        html_table += f"<td><input type='checkbox' class='row-checkbox' value='{row.id}' style='margin-right: 8px; vertical-align: middle;'>{row.sr_no}</td>"
+        safe_ipo_name = str(row.IPOName).strip() if row.IPOName else ''
+        ipo_name_display = safe_ipo_name[:20] + '...' if len(safe_ipo_name) > 20 else safe_ipo_name
+        html_table += f"<td><a href='/{row.id}/Order' title='{html.escape(safe_ipo_name, quote=True)}'>{html.escape(ipo_name_display)}</a></td>"
+        
         html_table += f"<td>{row.IPOType}</td>"
         html_table += f"<td>{row.IPOPrice}</td>"
         html_table += f"<td>{row.PreOpenPrice}</td>"
@@ -2753,7 +3292,7 @@ def IPOSETUP(request):
         else:
             html_table += f"<td> - </td>"
             html_table += f"<td> - </td>"
-        html_table += f"<td style='white-space: normal; max-width: 250px;'>{ str(row.Remark) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else '-'}</td>"
+        html_table += f"<td style='white-space: normal; max-width: 250px;'>{ escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else '-'}</td>"
         html_table += f"<td style='white-space: nowrap;'><button onclick=\"window.location.href='edit/{ row.id }?page={page_number}';\"\
                     class='btn btn-outline-primary' style='width: 72px;'>Edit</button>\
             <button type='button' class='btn btn-outline-danger' \
@@ -2779,7 +3318,7 @@ def IPOSETUP(request):
                             </div>
                             <div class="modal-body" style="white-space: normal;">
                                 <center>
-                                    <p>Are you sure you want to delete { row.IPOName } IPO?</p>
+                                    <p>Are you sure you want to delete { escape(row.IPOName) } IPO?</p>
                                     <div class="form-row">
                                         <div class="form-group col-md-6">
                                             <button type="button" class="btn btn-outline-secondary"
@@ -2789,7 +3328,7 @@ def IPOSETUP(request):
                                         <div class="form-group col-md-6">
                                             <button type="button" class="btn btn-outline-danger" style="width: 50%;"
                                                 class="deletebtn"
-                                                onclick="window.location.href='delete/{ row.id }?page={page_number}';">Delete</button>
+                                                onclick="ipoPost('delete/{ row.id }?page={page_number}');">Delete</button>
                                         </div>
                                 </center>
                             </div>
@@ -2797,7 +3336,14 @@ def IPOSETUP(request):
                     </div>
                 </div>
         """
-    params = {'html_table': html_table,'page_obj': page_obj,'Ip_page_size':page_size}
+    params = {
+        'html_table': html_table,
+        'page_obj': page_obj,
+        'Ip_page_size': page_size,
+        'sort_col': sort_col,
+        'sort_dir': sort_dir,
+        'SearchQuery': SearchQuery
+    }
     return render(request, 'IPOSETUP.html', params)
 
 @allowed_users(allowed_roles=['Broker'])
@@ -2842,7 +3388,6 @@ def ClientSetup(request, PanNoId='None'):
         products = products.filter(Group__GroupName=group_filter)
         
     if SearchQuery:
-        from django.db.models import Q
         sq = SearchQuery.strip()
         products = products.filter(
             Q(PANNo__icontains=sq) |
@@ -2858,7 +3403,7 @@ def ClientSetup(request, PanNoId='None'):
         page_number = request.GET.get('page')
         page_obj = paginator.get_page(page_number)
     else:
-        paginator = Paginator(products, page_size)
+        paginator = Paginator(products, _rows_per_page(page_size))
         page_number = request.GET.get('page')
         page_obj = paginator.get_page(page_number)
     if products is not None and products.exists():
@@ -2883,7 +3428,7 @@ def ClientSetup(request, PanNoId='None'):
     df = pd.DataFrame.from_records(Data)
     html_table = "<table >\n"
     html_table = "<thead><tr style='text-align: center;white-space: nowrap;'>"
-    html_table += "<th scope='col' style='width:90px;'><input type='checkbox' id='select_all_clients'> &nbsp;Sr No. &nbsp;</th>"
+    html_table += "<th scope='col' style='width:90px;'><input type='checkbox' id='select_all_clients' onclick='event.stopPropagation();'> &nbsp;Sr No. &nbsp;</th>"
     html_table += "<th scope='col'>PAN No. &nbsp;</th>"
     html_table += "<th scope='col'>Name &nbsp;</th>"
     html_table += "<th scope='col'>Group &nbsp;</th>"
@@ -2895,10 +3440,10 @@ def ClientSetup(request, PanNoId='None'):
     for i, row in df.iterrows():
         html_table += "<tr style='text-align: center;'>"
         html_table += f"<td><input type='checkbox' class='client-checkbox' value='{row.id}'>&nbsp;{row.sr_no}</td>"
-        html_table += f"<td>{row.PANNo}</td>"
-        html_table += f"<td>{row.Name}</td>"
-        html_table += f"<td>{row.Group}</td>"
-        html_table += f"<td>{row.ClientIdDpId}</td>"
+        html_table += f"<td>{escape(row.PANNo)}</td>"
+        html_table += f"<td>{escape(row.Name)}</td>"
+        html_table += f"<td>{escape(row.Group)}</td>"
+        html_table += f"<td>{escape(row.ClientIdDpId)}</td>"
         html_table += f"<td style='white-space: nowrap;'><button onclick=\"window.location.href='EditClient/{ row.id }?page={page_number}';\"\
                     class='btn btn-outline-primary' style='width: 72px;'>Edit</button>\
             <button type='button' class='btn btn-outline-danger' \
@@ -2924,7 +3469,7 @@ def ClientSetup(request, PanNoId='None'):
                         </div>
                         <div class="modal-body"  style="white-space: normal;">
                             <center>
-                                <p>Are you sure you want to delete { row.PANNo } Client?</p>
+                                <p>Are you sure you want to delete { escape(row.PANNo) } Client?</p>
                                 <div class="form-row">
                                     <div class="form-group col-md-6">
                                         <button type="button" class="btn btn-outline-secondary" data-dismiss="modal"
@@ -2932,7 +3477,7 @@ def ClientSetup(request, PanNoId='None'):
                                     </div>
                                     <div class="form-group col-md-6">
                                         <button type="button" class="btn btn-outline-danger"
-                                        style="width:50%;" onclick="window.location.href='DeleteClient/{ row.id }?page={page_number}';"
+                                        style="width:50%;" onclick="ipoPost('DeleteClient/{ row.id }?page={page_number}');"
                                         autofocus="autofocus" onfocus="this.select()">Delete</button>
                                     </div>
                                 </div>
@@ -3012,7 +3557,6 @@ def GroupSetup(request):
     products = GroupDetail.objects.filter(user=request.user)
     
     if SearchQuery:
-        from django.db.models import Q
         sq = SearchQuery.strip()
         products = products.filter(
             Q(GroupName__icontains=sq) |
@@ -3021,6 +3565,18 @@ def GroupSetup(request):
             Q(Address__icontains=sq) |
             Q(Remark__icontains=sq)
         )
+        
+    sort_mapping = {
+        0: 'id', # Checkbox col
+        1: Lower(Trim('GroupName')),
+        2: 'MobileNo',
+        3: Lower(Trim('Email')),
+        4: 'Address',
+        5: 'Remark',
+    }
+    products, sort_col, sort_dir = apply_global_sorting(
+        products, request, sort_mapping, default_sort=Lower(Trim('GroupName'))
+    )
     
     Data=[]
     if page_size == 'All':
@@ -3029,7 +3585,7 @@ def GroupSetup(request):
         page_number = request.GET.get('page')
         page_obj = paginator.get_page(page_number)
     else:
-        paginator = Paginator(products, page_size)
+        paginator = Paginator(products, _rows_per_page(page_size))
         page_number = request.GET.get('page')
         page_obj = paginator.get_page(page_number)
     if products is not None and products.exists():
@@ -3050,7 +3606,7 @@ def GroupSetup(request):
     df = pd.DataFrame.from_records(Data)
     html_table = "<table >\n"
     html_table = "<thead><tr style='text-align: center;white-space: nowrap;'>"
-    html_table += "<th scope='col' style='width:90px;'><input type='checkbox' id='select_all_groups'> &nbsp;Sr No. &nbsp;</th>"
+    html_table += "<th scope='col' style='width:90px;'><input type='checkbox' id='select_all_groups' onclick='event.stopPropagation();'> &nbsp;Sr No. &nbsp;</th>"
     html_table += "<th scope='col'>Group Name &nbsp;</th>"
     html_table += "<th scope='col'>Mobile No &nbsp;</th>"
     html_table += "<th scope='col'>Email &nbsp;</th>"
@@ -3062,12 +3618,13 @@ def GroupSetup(request):
 
     for i, row in df.iterrows():
         html_table += "<tr style='text-align: center;'>"
-        html_table += f"<td><input type='checkbox' class='group-checkbox' value='{row.id}'>&nbsp;{row.sr_no}</td>"
-        html_table += f"<td>{row.GroupName}</td>"
-        html_table += f"<td>{row.MobileNo}</td>"
-        html_table += f"<td>{row.Email}</td>"
-        html_table += f"<td>{row.Address}</td>"
-        html_table += f"<td>{ str(row.Remark) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else '-'}</td>"
+        html_table += f"<td data-order='{row.sr_no}'><input type='checkbox' class='group-checkbox' value='{row.id}'>&nbsp;{row.sr_no}</td>"
+        safe_group_name = escape(str(row.GroupName).strip()) if row.GroupName else ''
+        html_table += f"<td>{safe_group_name}</td>"
+        html_table += f"<td>{escape(row.MobileNo)}</td>"
+        html_table += f"<td>{escape(row.Email)}</td>"
+        html_table += f"<td>{escape(row.Address)}</td>"
+        html_table += f"<td>{ escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else '-'}</td>"
         html_table += f"<td style='white-space: nowrap;'><button onclick=\"window.location.href='EditGroup/{ row.id }?page={page_number}';\"\
                     class='btn btn-outline-primary' style='width: 72px;'>Edit</button>\
             <button type='button' class='btn btn-outline-danger' \
@@ -3093,7 +3650,7 @@ def GroupSetup(request):
                                 </div>
                                 <div class="modal-body" style="white-space: normal;">
                                     <center>
-                                        <p>Are you sure you want to delete { row.GroupName } group?</p>
+                                        <p>Are you sure you want to delete { escape(row.GroupName) } group?</p>
                                         <div class="form-row">
                                             <div class="form-group col-md-6">
                                                 <button type="button" class="btn btn-outline-secondary" data-dismiss="modal"
@@ -3101,7 +3658,7 @@ def GroupSetup(request):
                                             </div>
                                             <div class="form-group col-md-6">
                                                 <button type="button" class="btn btn-outline-danger"
-                                                style="width:50%;" onclick="window.location.href='DeleteGroup/{ row.id }?page={page_number}';">Delete</button>
+                                                style="width:50%;" onclick="ipoPost('DeleteGroup/{ row.id }?page={page_number}');">Delete</button>
                                             </div>
                                         </div>
 
@@ -3111,12 +3668,49 @@ def GroupSetup(request):
                         </div>
                     </div>
         """
-    params = {'html_table': html_table,'page_obj': page_obj,'Gp_page_size':page_size, 'SearchQuery': SearchQuery}
+    params = {
+        'html_table': html_table,
+        'page_obj': page_obj,
+        'Gp_page_size': page_size,
+        'SearchQuery': SearchQuery,
+        'sort_col': sort_col,
+        'sort_dir': sort_dir
+    }
     return render(request, 'GroupSetup.html', params)
+
+def _ipo_number_errors(post, mainboard):
+    """Messages for IPO form numbers that are missing or not numbers (they are FloatFields; bad text -> 500)."""
+    # The Retail lot size is required as well: the form marks it so, and a blank value passed this check
+    # only to crash the save (float('') on the FloatField -> HTTP 500).
+    fields = [("IPOPrice", "IPO Price", True), ("LotSizeRetail", "Retail lot size", True)]
+    if mainboard:
+        fields += [("LotSizeSHNI", "SHNI lot size", False), ("LotSizeBHNI", "BHNI lot size", False)]
+    errors = []
+    for key, label, required in fields:
+        raw = (post.get(key) or "").strip()
+        if raw == "":
+            if required:
+                errors.append(f"{label} is required.")
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            errors.append(f"{label} must be a number.")
+            continue
+        if not math.isfinite(value) or value < 0:
+            errors.append(f"{label} must be a positive number.")
+    return errors
+
 
 @allowed_users(allowed_roles=['Broker'])
 def AddIPO(request):
     if request.method == "POST":
+        bad = _ipo_number_errors(request.POST, request.POST.get('IPOType', '') == 'MAINBOARD')
+        bad += _form_length_errors(CurrentIpoName, request.POST, _IPO_FORM_TEXT_FIELDS)
+        if bad:
+            for msg in bad:
+                messages.error(request, msg)
+            return redirect("/IPOSETUP")
         try:
             name = request.POST.get('name', '').upper()
             CurrentIpoName.objects.get(IPOName=name, user=request.user)
@@ -3163,11 +3757,28 @@ def AddIPO(request):
             return redirect("/IPOSETUP")
     return redirect("/IPOSETUP")
 
+def _group_name_error(name):
+    """Why a group name can't be used, or None. ',' and '/' break the CSV export and /BUY/<ipo>/<group> links."""
+    if not name:
+        return 'Please enter a group name.'
+    if ',' in name or '/' in name:
+        return 'Commas (,) and slashes (/) are not allowed in the group name.'
+    return None
+
+
 @allowed_users(allowed_roles=['Broker'])
 def AddGroup(request):
     if request.method == "POST":
+        name_error = _group_name_error(request.POST.get('GroupName', '').strip())
+        if name_error:
+            messages.error(request, name_error)
+            return redirect("/GroupSetup")
+        # Refuse text longer than its database column with a message (see _form_length_errors).
+        for msg in _form_length_errors(GroupDetail, request.POST, _GROUP_FORM_TEXT_FIELDS):
+            messages.error(request, msg)
+            return redirect("/GroupSetup")
         try:
-            GroupName = request.POST.get('GroupName', '').upper()
+            GroupName = request.POST.get('GroupName', '').strip().upper()
             groupdetail = GroupDetail.objects.get(
                 GroupName=GroupName, user=request.user)
             messages.error(request, 'Group Already Exist.')
@@ -3217,6 +3828,13 @@ def AddGroup(request):
 @allowed_users(allowed_roles=['Broker'])
 def AddGroupFromPlaceOrder(request, IPOid, Action):
     if request.method == "POST":
+        # The quick "add group" box on the BUY / SELL page: same name rules as Group Setup
+        # (no comma / slash, not longer than the column), answered on the page it came from.
+        problem = _group_name_error(request.POST.get('GroupName', '').strip())
+        problems = ([problem] if problem else []) + _form_length_errors(GroupDetail, request.POST, _GROUP_FORM_TEXT_FIELDS)
+        if problems:
+            messages.error(request, problems[0])
+            return redirect(f"/{IPOid}/{Action}" if Action in ("BUY", "SELL") else "/")
         user = request.user
         O_limit  = CustomUser.objects.get( username = user)
         try:
@@ -3354,18 +3972,31 @@ def BulkUploadGroup(request):
 def AddClient(request):
     Group = GroupDetail.objects.filter(user=request.user)
     if request.method == "POST":
+        if not isValidPAN(request.POST.get('PANNo', '')):
+            messages.error(request, 'Invalid PAN. It must be 5 letters, 4 digits and 1 letter (e.g. ABCDE1234F).')
+            return redirect("/ClientSetup")
+        # Refuse text longer than its database column with a message (see _form_length_errors).
+        for msg in _form_length_errors(ClientDetail, request.POST, _CLIENT_FORM_TEXT_FIELDS):
+            messages.error(request, msg)
+            return redirect("/ClientSetup")
         try:
-            PANNo = request.POST.get('PANNo', '').upper()
+            PANNo = request.POST.get('PANNo', '').strip().upper()
             ClientDetail.objects.get(PANNo=PANNo.upper(), user=request.user)
             messages.error(request, 'Client Already Exist.')
 
         except:
-            PANNo = request.POST.get('PANNo', '')
+            PANNo = request.POST.get('PANNo', '').strip()
             Name = request.POST.get('Name', '')
             Group = request.POST.get('Group', '')
             ClientIdDpId = request.POST.get('ClientIdDpId', '')
-            gid = GroupDetail.objects.get(
-                GroupName=Group, user=request.user).id
+            # The group comes from a dropdown, but a stale page (the group was renamed or deleted in
+            # another tab) or a hand-made request can send a name that no longer exists. .get() then
+            # raised DoesNotExist (HTTP 500). Tell the user instead and add nothing.
+            group_row = GroupDetail.objects.filter(GroupName=Group, user=request.user).first()
+            if group_row is None:
+                messages.error(request, 'Group not found. Please choose a group from the list.')
+                return redirect("/ClientSetup")
+            gid = group_row.id
             currentiponame = ClientDetail(user=request.user, PANNo=PANNo.upper(
             ), Name=Name, Group_id=gid, ClientIdDpId=ClientIdDpId)
             
@@ -3429,6 +4060,12 @@ def update(request, IPOid):
         id=IPOid, user=request.user)
     n = 1
     if request.method == "POST":
+        bad = _ipo_number_errors(request.POST, request.POST.get('IPOType', '') == 'MAINBOARD')
+        bad += _form_length_errors(CurrentIpoName, request.POST, _IPO_FORM_TEXT_FIELDS)
+        if bad:
+            for msg in bad:
+                messages.error(request, msg)
+            return redirect(f"/edit/{IPOid}?page={page_number}")
         if n == 1:
             name = request.POST.get('name', '').upper()
             for j in CurrentIpoName.objects.filter(user=request.user).values('IPOName'):
@@ -3458,6 +4095,9 @@ def update(request, IPOid):
                 BHNIPercentage = ''
                 SHNIPercentage = ''
             
+            # amounts are stored per order / application and depend on the IPO price and lot sizes
+            old_pricing = (employee.IPOPrice, employee.LotSizeRetail, employee.LotSizeSHNI, employee.LotSizeBHNI)
+
             employee.IPOType = IPOType
             employee.IPOName = name
             employee.IPOPrice = IPOPrice
@@ -3471,6 +4111,10 @@ def update(request, IPOid):
             employee.SHNIPercentage = SHNIPercentage
             
             employee.save()
+            employee.refresh_from_db()
+            new_pricing = (employee.IPOPrice, employee.LotSizeRetail, employee.LotSizeSHNI, employee.LotSizeBHNI)
+            if new_pricing != old_pricing:
+                calculate(IPOid, request.user)     # recalculate every stored amount with the new price
             messages.success(request, 'IPO Edit successfully.')
             return redirect(f"/IPOSETUP?page={page_number}")
     return render(request, 'edit.html', {'employee': employee})
@@ -3611,8 +4255,14 @@ def updatepreopenprice(request, IPOid,group,IPOType,InvestType):
         user=request.user, Order__OrderIPOName_id=IPOid)
     
     if request.method == "POST":
-        UpdatePreOpenPrice = request.POST.get('PreOpenPrice', '')
+        raw_price = request.POST.get('PreOpenPrice', '')
+        try:
+            UpdatePreOpenPrice = float(raw_price) if str(raw_price).strip() != '' else 0.0
+        except (ValueError, TypeError):
+            UpdatePreOpenPrice = 0.0
+
         selected_ids = request.POST.get('selected_ids', '')
+        auto_fill_settled_zero_allotment(IPOid, request.user)
         if selected_ids:
             id_list = [s_id for s_id in selected_ids.split(",") if s_id.strip()]
             entry.filter(id__in=id_list).update(PreOpenPrice=UpdatePreOpenPrice)
@@ -3859,7 +4509,67 @@ def calculate(IPOid,user,Orderid=None):
     Order.objects.bulk_update(orders_to_update, ['Amount'], batch_size=1000)
     OrderDetail.objects.bulk_update(entries_to_update, ['Amount'], batch_size=1000)
                 
-def panupload_calculate(IPOid, userid, Orderid=None):
+def _panupload_calculate_changed(IPOid, userid, Orderid, entry_ids):
+    """Same amounts as panupload_calculate, for the applications in entry_ids only (see there)."""
+    if not isinstance(Orderid, list):
+        Orderid = [Orderid]
+    entry_ids = list(entry_ids)
+    if not Orderid or not entry_ids:
+        return
+    try:
+        IPOName = CurrentIpoName.objects.get(id=IPOid, user_id=userid)
+    except CurrentIpoName.DoesNotExist:
+        return
+    entry_qs = OrderDetail.objects.filter(
+        user_id=userid, Order__OrderIPOName_id=IPOid, Order_id__in=Orderid, id__in=entry_ids)
+    order_qs = Order.objects.filter(user_id=userid, OrderIPOName_id=IPOid, id__in=Orderid)
+
+    entry_qs.update(Amount=0)
+    updated_entries = []
+    for i in entry_qs.select_related('Order'):
+        order_obj = i.Order
+        amount_calc = 0
+        if order_obj.OrderCategory == 'Kostak' and i.AllotedQty is not None:
+            amount_calc = ((float(i.PreOpenPrice) - float(IPOName.IPOPrice)) * float(i.AllotedQty)) - order_obj.Rate
+            if order_obj.OrderType == "SELL":
+                amount_calc = -1 * amount_calc
+        elif order_obj.OrderCategory == 'Subject To' and i.AllotedQty is not None and i.AllotedQty != 0:
+            Order_rate = order_obj.Rate * float(i.AllotedQty) if order_obj.Method == "Premium" else order_obj.Rate
+            amount_calc = ((float(i.PreOpenPrice) - float(IPOName.IPOPrice)) * float(i.AllotedQty)) - Order_rate
+            if order_obj.OrderType == "SELL":
+                amount_calc = -1 * amount_calc
+        i.Amount = amount_calc
+        updated_entries.append(i)
+    if updated_entries:
+        OrderDetail.objects.bulk_update(updated_entries, ['Amount'], batch_size=500)
+
+    # Order totals from the database: the sum of the amounts of the order's applications. One UPDATE ... SET Amount =
+    # (SELECT SUM ...) per call, not a total read here and written later: when several requests save applications of
+    # the same order at the same time (the Allotment Checker sends batches in parallel), the statement that runs last
+    # sees every application committed before it, so the final total is right whatever the order they finish in.
+    sum_of_applications = Coalesce(
+        Subquery(OrderDetail.objects.filter(Order_id=OuterRef('pk')).order_by().values('Order_id')
+                 .annotate(total=Sum('Amount')).values('total')[:1], output_field=FloatField()),
+        Value(0.0), output_field=FloatField())
+    order_qs.exclude(OrderCategory='Premium').update(Amount=sum_of_applications)
+    premium_orders = []
+    for o in order_qs.filter(OrderCategory='Premium'):
+        if o.OrderType == "BUY":
+            o.Amount = (float(IPOName.PreOpenPrice) - (float(IPOName.IPOPrice) + float(o.Rate))) * int(o.Quantity)
+        elif o.OrderType == "SELL":
+            o.Amount = (-1 * ((float(IPOName.PreOpenPrice) - (float(IPOName.IPOPrice) + float(o.Rate))) * int(o.Quantity)))
+        premium_orders.append(o)
+    if premium_orders:
+        Order.objects.bulk_update(premium_orders, ['Amount'], batch_size=500)
+
+
+def panupload_calculate(IPOid, userid, Orderid=None, entry_ids=None):
+    # entry_ids (Update All batches): only these applications changed, and an application's amount does not depend
+    # on any other application, so recalculate just them and take each order's total from the database. Reading
+    # and rewriting every application of the order on every 200-row batch took ~6 s per batch for an order with
+    # 30,000 applications (about 16 minutes for the whole paste). None = recalculate everything, as before.
+    if entry_ids is not None and Orderid is not None:
+        return _panupload_calculate_changed(IPOid, userid, Orderid, entry_ids)
     if Orderid is None or not isinstance(Orderid, list):
         Orderid = [Orderid] if Orderid is not None else []
 
@@ -3951,8 +4661,13 @@ def EditOrderPreOpenPrice(request, IPOid ,OrderDetailId,  OrderCategory, Investo
     # orderpreopen = OrderDetail.objects.get(user=request.user, id=OrderDetailId)
     page_number = request.GET.get('page','1')
     if request.method == "POST":
-        PreOpenPrice = request.POST.get('PreOpenPrice', '')
+        raw_price = request.POST.get('PreOpenPrice', '')
+        try:
+            PreOpenPrice = float(raw_price) if str(raw_price).strip() != '' else 0.0
+        except (ValueError, TypeError):
+            PreOpenPrice = 0.0
         selected_ids = request.POST.get('selected_ids', '')
+        auto_fill_settled_zero_allotment(IPOid, request.user)
         if selected_ids:
             # Bulk update
             id_list = selected_ids.split(',')
@@ -4042,8 +4757,15 @@ def UpdateClient(request, PANNoId):
         id=PANNoId, user=request.user)
     n = 1
     if request.method == "POST":
+        if not isValidPAN(request.POST.get('PANNo', '')):
+            messages.error(request, 'Invalid PAN. It must be 5 letters, 4 digits and 1 letter (e.g. ABCDE1234F).')
+            return redirect(f"/EditClient/{PANNoId}?page={page_number}")
+        # Refuse text longer than its database column with a message (see _form_length_errors).
+        for msg in _form_length_errors(ClientDetail, request.POST, _CLIENT_FORM_TEXT_FIELDS):
+            messages.error(request, msg)
+            return redirect(f"/EditClient/{PANNoId}?page={page_number}")
         if n == 1:
-            PanNo = request.POST.get('PANNo', '').upper()
+            PanNo = request.POST.get('PANNo', '').strip().upper()
 
             for j in ClientDetail.objects.filter(user=request.user).values('PANNo'):
                 if PanNo == j.get('PANNo'):
@@ -4054,7 +4776,7 @@ def UpdateClient(request, PANNoId):
             if n == 0:
                 return redirect(f"/EditClient/{PANNoId}?page={page_number}")
         if n == 1:
-            PANNo = request.POST.get('PANNo', '')
+            PANNo = request.POST.get('PANNo', '').strip()
             Name = request.POST.get('Name', '')
             Group = request.POST.get('Group', '')
             gid = GroupDetail.objects.get(
@@ -4078,6 +4800,14 @@ def UpdateGroup(request, GroupNameId):
         id=GroupNameId, user=request.user)
     n = 1
     if request.method == "POST":
+        name_error = _group_name_error(request.POST.get('GroupName', '').strip())
+        if name_error:
+            messages.error(request, name_error)
+            return redirect(f"/EditGroup/{GroupNameId}?page={page_number}")
+        # Refuse text longer than its database column with a message (see _form_length_errors).
+        for msg in _form_length_errors(GroupDetail, request.POST, _GROUP_FORM_TEXT_FIELDS):
+            messages.error(request, msg)
+            return redirect(f"/EditGroup/{GroupNameId}?page={page_number}")
         if n == 1:
             Groupname = request.POST.get('GroupName', '').strip().upper()
 
@@ -4090,7 +4820,7 @@ def UpdateGroup(request, GroupNameId):
             if n == 0:
                 return redirect(f"/EditGroup/{GroupNameId}")
         if n == 1:
-            GroupName = request.POST.get('GroupName', '')
+            GroupName = request.POST.get('GroupName', '').strip()
             MobileNo = request.POST.get('MobileNo', '')
             if MobileNo:
                 if len(MobileNo)!= 10 or not MobileNo.isdigit():
@@ -4117,6 +4847,8 @@ def UpdateGroup(request, GroupNameId):
 
 
 @allowed_users(allowed_roles=['Broker'])
+# POST only: these views delete data. A plain GET (a link, an address typed in a browser, a page that redirects the browser here) used to delete too, so any web page could make a logged-in broker's browser delete a group / client / IPO / order. See resolving_bug.md entry 33.
+@require_POST
 def destroy(request, IPOid):
     
     try:
@@ -4227,6 +4959,7 @@ def BulkDeleteIPO(request):
     return JsonResponse({"success": False}, status=400)
 
 @allowed_users(allowed_roles=['Broker'])
+@require_POST
 def DeleteClient(request, PANNoId):
     page_number = request.GET.get('page','1')
     query = OrderDetail.objects.filter(user=request.user, OrderDetailPANNo_id=PANNoId)
@@ -4243,6 +4976,7 @@ def DeleteClient(request, PANNoId):
     return redirect(f"/ClientSetup?page={page_number}")
 
 @allowed_users(allowed_roles=['Broker'])
+@require_POST
 def DeleteAllClient(request):
     # if request.method == "POST":
     page_number = request.GET.get('page','1')
@@ -4297,6 +5031,7 @@ def DeleteAllClient(request):
 
 
 @allowed_users(allowed_roles=['Broker'])
+@require_POST
 def DeleteGroup(request, GroupNameId):
     page_number = request.GET.get('page','1')
 
@@ -4372,6 +5107,7 @@ def BulkDeleteGroup(request):
     return JsonResponse({'status': 'error', 'message': 'Invalid request method.'})
 
 @allowed_users(allowed_roles=['Broker'])
+@require_POST
 def DeleteOrder(request, IPOid, OrderId, GrpName, OrderCategory, InvestorType):
     page_number = request.GET.get('page','1')
     employee = OrderDetail.objects.filter(
@@ -4395,8 +5131,12 @@ def DeleteOrder(request, IPOid, OrderId, GrpName, OrderCategory, InvestorType):
         return redirect('/trades')
     return redirect(f"/{IPOid}/Order/{GrpName}/{OrderCategory}/{InvestorType}?page={page_number}")
 
-@csrf_exempt
 @allowed_users(allowed_roles=['Broker'])
+# NOTE on CSRF: this view (and update_telly_status, soft_delete_accounting, restore_accounting,
+# place_order_view, the Telegram / share endpoints) used to carry @csrf_exempt. Exempt views accept a
+# POST from ANY website while the broker is logged in here, e.g. a hidden form on another page could
+# delete orders. Every page of the app that calls these endpoints sends the CSRF token (X-CSRFToken
+# header), so the exemptions were removed and Django's normal CSRF check applies again.
 def BulkDeleteOrders(request, IPOid):
     if request.method == "POST":
         data = json.loads(request.body)
@@ -4411,27 +5151,29 @@ def BulkDeleteOrders(request, IPOid):
             return JsonResponse({'status': 'error', 'message': f'Invalid IPO ID: {IPOid}'})
 
         with transaction.atomic():
-            # Get groups affected before deletion
-            affected_groups = list(Order.objects.filter(
-                id__in=order_ids, 
-                user=request.user
-            ).values_list('OrderGroup_id', flat=True).distinct())
-            
-            # Delete OrderDetail records first
-            OrderDetail.objects.filter(Order_id__in=order_ids, user=request.user).delete()
-            # Delete Order records
-            Order.objects.filter(id__in=order_ids, user=request.user).delete()
-            
-            # Update Telly status for affected groups
-            for group_id in affected_groups:
-                last_order = Order.objects.filter(
-                    OrderIPOName_id=ipo_int_id,
+            affected_pairs = set()
+            for i in range(0, len(order_ids), 500):
+                chunk = order_ids[i:i + 500]
+                affected_pairs.update(
+                    Order.objects.filter(id__in=chunk, user=request.user).values_list('OrderIPOName_id', 'OrderGroup_id')
+                )
+                od_qs = OrderDetail.objects.filter(Order_id__in=chunk, user=request.user)
+                od_qs._raw_delete(od_qs.db)
+                ord_qs = Order.objects.filter(id__in=chunk, user=request.user)
+                ord_qs._raw_delete(ord_qs.db)
+
+            # Like a single delete: the group's latest remaining order in that IPO is un-tallied
+            last_order_ids = []
+            for ipo_id, group_id in affected_pairs:
+                last_id = Order.objects.filter(
+                    OrderIPOName_id=ipo_id,
                     user=request.user,
                     OrderGroup_id=group_id
-                ).order_by('-id').first()
-                if last_order:
-                    last_order.Telly = "False"
-                    last_order.save()
+                ).order_by('-id').values_list('id', flat=True).first()
+                if last_id:
+                    last_order_ids.append(last_id)
+            if last_order_ids:
+                Order.objects.filter(id__in=last_order_ids).update(Telly="False")
         
         return JsonResponse({'status': 'success', 'message': f'Successfully deleted {len(order_ids)} orders.'})
         
@@ -4440,513 +5182,163 @@ def BulkDeleteOrders(request, IPOid):
 
 @allowed_users(allowed_roles=['Broker', 'Customer'])
 def BUY(request, IPOid, selectgroup=None):
-    userid = request.user
-    uid = request.user
-    entry = GroupDetail.objects.filter(user=userid)
-
-    product = Order.objects.filter(
-            user=userid, OrderIPOName_id=IPOid).order_by('-id')
-
-    IPOName = CurrentIpoName.objects.get(id=IPOid, user=userid)
-    IPOType = IPOName.IPOType
-    PreOpenPrice = IPOName.PreOpenPrice
-    
-    Ratelist = RateList(user=userid, RateListIPOName=IPOName, kostakBuyRate=0, KostakBuyQty=0,
-                            SubjecToBuyRate=0, SubjecToBuyQty=0, PremiumBuyRate=0, PremiumBuyQty=0)
-    if request.method == "POST":
-        user = request.user
-        Group = request.POST.get('item_id', '').strip()
-        if not Group:
-            messages.error(request, "Please select a group before placing an order.")
-            return redirect(f'/{IPOid}/BUY')
-            
-        try:
-            gid = GroupDetail.objects.get(GroupName=Group, user=userid).id
-        except GroupDetail.DoesNotExist:
-            messages.error(request, f"The selected group '{Group}' does not exist.")
-            return redirect(f'/{IPOid}/BUY')
-        KostakRate = request.POST.get('KostakRate', '')
-        SubjectToRate = request.POST.get('SubjectToRate', '')
-        PremiumRate = request.POST.get('PremiumRate', '')
-
-        KostakRateBHNI = request.POST.get('KostakRateBHNI', '')
-        SubjectToRateBHNI = request.POST.get('SubjectToRateBHNI', '')
-    
-        KostakRateSHNI = request.POST.get('KostakRateSHNI', '')
-        SubjectToRateSHNI = request.POST.get('SubjectToRateSHNI', '')
-
-        KostakQTY = request.POST.get('KostakQTY', '')
-        SubjectToQTY = request.POST.get('SubjectToQTY', '')
-        KostakQTYSHNI = request.POST.get('KostakQTYSHNI', '')
-        SubjectToQTYSHNI = request.POST.get('SubjectToQTYSHNI', '')
-        KostakQTYBHNI = request.POST.get('KostakQTYBHNI', '')
-        SubjectToQTYBHNI = request.POST.get('SubjectToQTYBHNI', '')
-        PremiumQTY = request.POST.get('PremiumQTY', '')  
-        
-        CallQty = request.POST.get('CallQTY', '')
-        CallRate = request.POST.get('CallRate', '')
-        CallStrikePrice = request.POST.get('CallStrikePrice', '')
-        
-        PutQTY = request.POST.get('PutQTY', '')
-        PutRate = request.POST.get('PutRate', '')
-        PutStrikePrice = request.POST.get('PutStrikePrice', '')
-        placeOrderOnly = request.POST.get('placeOrderOnly', False)
-
-        DateTime = request.POST.get('datetime', '')
-        OrderDate = DateTime[0:10]
-        OrderTime = DateTime[11:19]
+    """BUY page: the shared order entry page (home/order_entry_views.py)."""
+    return order_entry(request, IPOid, 'BUY', selectgroup)
 
 
-        # Extract remark data from tags input and text field
-        remark_tags_str = request.POST.get('remark_tags', '').strip()
-        remark_text = request.POST.get('remark_text', '').strip()
-        
-        # Build remark JSON
-        remark_json = {}
-        if remark_tags_str:
-            try:
-                import json
-                remark_tags = json.loads(remark_tags_str)
-                if remark_tags:  # If there are any tags
-                    remark_json['tags'] = remark_tags
-            except json.JSONDecodeError:
-                pass  # If JSON parsing fails, skip tags
-        
-        if remark_text:
-            remark_json['text'] = remark_text
-        
-        # Set to None if empty
-        remark_json = remark_json if remark_json else None
+# ----------------------------------------------------------------------------------------------------------------------
+# Editing one order. The Orders page edit form (UpdateOrder) and the Trades page edit pop-up (GlobalUpdateOrder) are the
+# same form (the pop-up only has one more field, the order's IPO), so they share this one function. The whole change is
+# one database transaction: if saving fails nothing is changed. The checks are the ones BUY / SELL use
+# (home/order_entry_views.py).
+# ----------------------------------------------------------------------------------------------------------------------
+def _edit_sentence(tail):
+    """'enter a Rate.' -> 'Please enter a Rate.'; 'Rate must be a number.' stays."""
+    return "Please " + tail if tail.startswith("enter") else tail
 
 
-        a = 0
-        if KostakQTY != '' and KostakQTY != "0" and KostakRate != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'RETAIL',
-                          OrderCategory='Kostak', OrderType="BUY", Quantity=KostakQTY, Rate=KostakRate, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user,Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(KostakQTY)
-                Limit  = int(O_limit.Order_limit)
+def edit_order(request, order, ipo):
+    """Apply the edit form in request.POST to `order`, moving it to `ipo` (the order's own IPO, or the one picked in the
+    Trades pop-up). The page messages are queued here. Returns False when the form was refused (a problem with the
+    values, nothing changed) and True otherwise (changed, or nothing to change)."""
 
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/BUY')
-            try:
-                order.save()
-                a = 1
+    user, post = request.user, request.POST
+    try:
+        gid = GroupDetail.objects.get(GroupName=_text(post, "Group"), user=user).id
+    except GroupDetail.DoesNotExist:
+        messages.error(request, "The selected group does not exist.")
+        return False
 
-                # Order_Details_update_sync(KostakQTY, uid, order.id, PreOpenPrice)
-                
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(KostakQTY))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a==0
-                
-        if KostakQTYSHNI != '' and KostakQTYSHNI != "0" and KostakRateSHNI != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'SHNI',
-                          OrderCategory='Kostak', OrderType="BUY", Quantity=KostakQTYSHNI, Rate=KostakRateSHNI, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(KostakQTYSHNI)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/BUY')
-            try:
-                order.save()
-                a = 1
-                
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(KostakQTYSHNI))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a==0
-                
-        if KostakQTYBHNI != '' and KostakQTYBHNI != "0" and KostakRateBHNI != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'BHNI',
-                          OrderCategory='Kostak', OrderType="BUY", Quantity=KostakQTYBHNI, Rate=KostakRateBHNI, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(KostakQTYBHNI)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/BUY')
-            try:
-                order.save()
-                a = 1
-
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(KostakQTYBHNI))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a==0
-        
-        if SubjectToQTY != '' and SubjectToQTY != "0" and SubjectToRate != '':
-            if request.POST.get('subjectToIsPremiumRetail', '') != None and request.POST.get('subjectToIsPremiumRetail', '') != '' and  request.POST.get('subjectToIsPremiumRetail', '') == 'on':
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'RETAIL',
-                          OrderCategory='Subject To', OrderType="BUY", Quantity=SubjectToQTY, Rate=SubjectToRate, OrderDate=OrderDate, OrderTime = OrderTime,Method = 'Premium', remark=remark_json)
-            else:    
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'RETAIL',
-                            OrderCategory='Subject To', OrderType="BUY", Quantity=SubjectToQTY, Rate=SubjectToRate, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(SubjectToQTY)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/BUY')
-            try:
-                order.save()
-                a = 1
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(SubjectToQTY))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a==0
-        if SubjectToQTYSHNI != '' and SubjectToQTYSHNI != "0" and SubjectToRateSHNI != '':
-            if request.POST.get("subjectToIsPremiumSHNI",'') !=None and request.POST.get("subjectToIsPremiumSHNI",'') != '' and request.POST.get("subjectToIsPremiumSHNI",'') == 'on':
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'SHNI',
-                            OrderCategory='Subject To', OrderType="BUY", Quantity=SubjectToQTYSHNI, Rate=SubjectToRateSHNI, OrderDate=OrderDate, OrderTime = OrderTime,Method = 'Premium', remark=remark_json)
-            else:
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'SHNI',
-                            OrderCategory='Subject To', OrderType="BUY", Quantity=SubjectToQTYSHNI, Rate=SubjectToRateSHNI, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(SubjectToQTYSHNI)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/BUY')
-            try:
-                order.save()
-                a = 1
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(SubjectToQTYSHNI))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a==0
-        if SubjectToQTYBHNI != '' and SubjectToQTYBHNI != "0" and SubjectToRateBHNI != '':
-            if request.POST.get("subjectToIsPremiumBHNI",'') !=None and request.POST.get("subjectToIsPremiumBHNI",'') != '' and request.POST.get("subjectToIsPremiumBHNI",'') == 'on':
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'BHNI',
-                            OrderCategory='Subject To', OrderType="BUY", Quantity=SubjectToQTYBHNI, Rate=SubjectToRateBHNI, OrderDate=OrderDate, OrderTime = OrderTime,Method = 'Premium', remark=remark_json)
-            else:
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'BHNI',
-                            OrderCategory='Subject To', OrderType="BUY", Quantity=SubjectToQTYBHNI, Rate=SubjectToRateBHNI, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(SubjectToQTYBHNI)
-                Limit  = int(O_limit.Order_limit)
-                
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/BUY')
-            try:
-                order.save()
-                a = 1
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(SubjectToQTYBHNI))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a==0
-
-        if PremiumQTY != '' and PremiumQTY != "0" and PremiumRate != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType ='PREMIUM',
-                            OrderCategory='Premium', OrderType="BUY", Quantity=PremiumQTY, Rate=PremiumRate, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Premium_Order_limit is not None :
-                Order_type = "Premium"
-                Pri_QTY = Order.objects.filter(user=user , OrderIPOName_id= IPOid , OrderCategory=Order_type).aggregate(Sum('Quantity'))['Quantity__sum'] 
-                Pri_QTY = Pri_QTY if Pri_QTY is not None else 0
-                Sum_Qty = int(Pri_QTY) + int(PremiumQTY)
-                Limit  = int(O_limit.Premium_Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} Premium shares QTY.")
-                    return redirect(f'/{IPOid}/BUY')
-            try:
-                order.save()
-                entry2 = Order.objects.get(user=request.user, id=order.id)
-                calculate(IPOid, request.user,entry2.id)
-                a = 1
-            except:
-                a==0
-            
-        if CallQty != '' and CallQty != "0" and CallRate != '' and CallStrikePrice != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType ='OPTIONS',
-                    OrderCategory='CALL', OrderType="BUY", Quantity=CallQty, Rate=CallRate, OrderDate=OrderDate, OrderTime = OrderTime,Method=CallStrikePrice, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Premium_Order_limit is not None :
-                Order_type = "Premium"
-                Pri_QTY = Order.objects.filter(user=user , OrderIPOName_id= IPOid , OrderCategory=Order_type).aggregate(Sum('Quantity'))['Quantity__sum'] 
-                Pri_QTY = Pri_QTY if Pri_QTY is not None else 0
-                Sum_Qty = int(Pri_QTY) + int(PremiumQTY)
-                Limit  = int(O_limit.Premium_Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} Premium shares QTY.")
-                    return redirect(f'/{IPOid}/BUY')
-                
-            try:
-                order.save()
-                entry2 = Order.objects.get(user=request.user, id=order.id)
-                calculate(IPOid, request.user,entry2.id)
-                a = 1
-            except:
-                a==0
-                
-        if PutQTY != '' and PutQTY != "0" and PutRate != '' and PutStrikePrice != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType ='OPTIONS',
-                    OrderCategory='PUT', OrderType="BUY", Quantity=PutQTY, Rate=PutRate, OrderDate=OrderDate, OrderTime = OrderTime,Method=PutStrikePrice, remark=remark_json)
-            
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Premium_Order_limit is not None :
-                Order_type = "Premium"
-                Pri_QTY = Order.objects.filter(user=user , OrderIPOName_id= IPOid , OrderCategory=Order_type).aggregate(Sum('Quantity'))['Quantity__sum'] 
-                Pri_QTY = Pri_QTY if Pri_QTY is not None else 0
-                Sum_Qty = int(Pri_QTY) + int(PremiumQTY)
-                Limit  = int(O_limit.Premium_Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} Premium shares QTY.")
-                    return redirect(f'/{IPOid}/BUY')
-                
-            try:
-                order.save()
-                entry2 = Order.objects.get(user=request.user, id=order.id)
-                calculate(IPOid, request.user,entry2.id)
-                a = 1
-            except:
-                a==0
-        
-        if a == 1:
-            if placeOrderOnly:
-                messages.success(request, 'Buy order placed successfully.')
-            else:
-                messages.success(request, 'Buy order placed successfully. Telegram message sent successfully ')
-            return JsonResponse({'status': 'success', 'message': 'BUY order placed successfully'})
-            # return redirect(f'/{IPOid}/BUY')
-        else:
-            messages.error(request, 'Buy order was not placed. Please try again.')
-            return JsonResponse({'status': 'fail', 'message': 'BUY order dose not placed'})
-            
-            # return redirect(f'/{IPOid}/BUY')
-                        
-    if selectgroup!=None:
-        selectgroup=unquote(selectgroup)
+    order_type = post.get("OrderType", "")
+    category = post.get("OrderCategory", "")
+    investor = post.get("InvestorType", "") if ipo.IPOType != "SME" else "RETAIL"
+    options = investor == "OPTIONS"
+    premium = False
+    if category == "Subject To":
+        rate_text, premium = _text(post, "Sub_Rate"), post.get("subjectToIsPremium", "") == "on"
     else:
-        if Order.objects.count() > 0:
-            selectgroup = Order.objects.latest('id').OrderGroup.GroupName
-        else:
-            selectgroup = None
+        rate_text = _text(post, "Rate")
+    strike = _text(post, "optionStrikePrice") if options else None
+    qty_text = _text(post, "Qty")
+    try:                                    # the edit forms are filled from a float column: "2.0" is the whole number 2
+        as_number = float(qty_text)
+        if as_number.is_integer() and as_number >= 0:
+            qty_text = str(int(as_number))
+    except ValueError:
+        pass
+    stamp = _text(post, "datetime").replace("T", " ")
 
-    return render(request, 'buy.html', {'product':product
-                                        ,'entry': entry.order_by('GroupName'), 'IPOid': IPOid,"order_type": "BUY", 'IPOName': IPOName, 'Ratelist': Ratelist, 'selectgroup': selectgroup})
+    max_qty = MAX_PREMIUM_QUANTITY if category.strip().upper() == "PREMIUM" else MAX_QUANTITY
+    problems = [_edit_sentence(t) for t in (quantity_problem(qty_text, max_qty), rate_problem(rate_text),
+                                            strike_problem(strike) if options else None) if t]
+    if parse_stamp(stamp) is None:
+        problems.append("Date and Time: Please enter a valid date and time.")
+    else:
+        future = _future_time_error(stamp, order)
+        if future:
+            problems.append("Date and Time: " + future)
+    if problems:
+        for line in problems:
+            messages.error(request, line)
+        messages.error(request, "Order Not Modified")
+        return False
+
+    order_date = stamp[0:10]
+    order_time = stamp[11:19] if len(stamp) > 16 else stamp[11:16] + ":00"
+    remark = _remark_from_post(post)
+    if category == "Subject To":
+        new_method = "Premium" if premium else None
+    elif options:
+        new_method = strike
+    else:
+        new_method = order.Method
+
+    if _order_edit_is_unchanged(order, gid, ipo.id, investor, category, order_type, rate_text, qty_text,
+                                order_date, order_time, new_method, remark):
+        messages.error(request, "Order values are same")
+        return True
+
+    old_quantity, new_quantity = order.Quantity, int(qty_text)
+    blank_applications = OrderDetail.objects.filter(user=user, Order_id=order.id, OrderDetailPANNo=None)
+    blank_count = blank_applications.count()
+
+    if new_quantity > old_quantity:
+        limit = CustomUser.objects.get(pk=user.pk).Order_limit
+        if limit is not None:
+            used = OrderDetail.objects.filter(user=user, Order__OrderIPOName_id=ipo.id).count()
+            if used + int(new_quantity - old_quantity) >= int(limit) + 1:
+                messages.error(request, f"You have reached the limit of {int(limit)} OrderDetail.")
+                return False
+
+    outcome = "done"
+    try:
+        with transaction.atomic():
+            order.OrderGroup_id = gid
+            order.OrderIPOName = ipo
+            order.InvestorType = investor
+            order.OrderCategory = category
+            if category == "Subject To":
+                order.Method = new_method
+            if options:
+                order.Method = strike
+            order.OrderType = order_type
+            order.Rate = float(rate_text)
+            order.OrderTime = order_time
+            order.OrderDate = order_date
+            order.Telly = False
+            order.remark = remark
+
+            keeps_applications = category != "Premium" and not options
+            if new_quantity == old_quantity:
+                pass
+            elif new_quantity > old_quantity:
+                order.Quantity = new_quantity
+                order.save()
+                if keeps_applications:
+                    OrderDetail.objects.bulk_create(
+                        [OrderDetail(user=user, Order_id=order.id) for _ in range(int(new_quantity - old_quantity))])
+            elif not keeps_applications:
+                order.Quantity = new_quantity                # Premium / Call / Put have no application rows
+            else:
+                fewer = int(old_quantity - new_quantity)
+                if fewer <= blank_count:
+                    for application in list(blank_applications[:fewer]):
+                        application.delete()
+                    order.Quantity = new_quantity
+                else:
+                    outcome = "partial"                      # only blank applications can go: keep the quantity
+            order.save()
+    except Exception:
+        logging.getLogger(__name__).exception("Order edit failed for order %s", order.id)
+        messages.error(request, "Order Not Modified")
+        return True
+
+    calculate(ipo.id, user, order.id)
+    if outcome == "partial":
+        wanted = int(old_quantity - new_quantity)
+        messages.warning(request, f"Order saved, but the quantity was not reduced: {wanted} application(s) would have to be removed "
+                                  f"and only {blank_count} have no PAN entered. Only applications without a PAN can be removed.")
+    else:
+        messages.success(request, "Order Modified successfully")
+    return True
+
 
 @allowed_users(allowed_roles=['Broker'])
 def UpdateOrder(request, IPOid, OrderId, Grpf, OrCtf, InTyf):
+    """Orders page edit form: the shared order edit (edit_order, above)."""
     page_number = request.GET.get('page')
-    userid = request.user
-    uid = request.user
     Grpf = unquote(Grpf)
     OrCtf = unquote(OrCtf)
-    entry = GroupDetail.objects.filter(user=userid)
-    order = Order.objects.get( user=userid, id = OrderId)
-    IPOName = CurrentIpoName.objects.get(id=IPOid, user=userid)
+    order = Order.objects.get(user=request.user, id=OrderId)
+    IPOName = CurrentIpoName.objects.get(id=IPOid, user=request.user)
     if request.method == "POST":
-        Group = request.POST.get('Group', '')
-        gid = GroupDetail.objects.get(GroupName=Group, user=userid).id
-        OrderType = request.POST.get('OrderType', '')
-        Qty = request.POST.get('Qty', '')
-        if IPOName.IPOType != 'SME':
-            InvestorType = request.POST.get('InvestorType', '')
-        else:
-            InvestorType ='RETAIL'
-        OrderCategory = request.POST.get('OrderCategory', '')
-        if OrderCategory == "Subject To":
-            Rate = request.POST.get('Sub_Rate', '') 
-            RateOrPremium = request.POST.get('subjectToIsPremium','')
-        else:
-            Rate = request.POST.get('Rate', '')
-        
-        if  InvestorType == 'OPTIONS':
-            Strike_price = request.POST.get('optionStrikePrice','')
-            
-        DateTime = request.POST.get('datetime', '')
-        OrderDate = DateTime[0:10]
-        OrderTime = DateTime[11:19]
-        var = 1
-        
-        
-        # Extract remark data
-        remark_tags_str = request.POST.get('remark_tags', '').strip()
-        remark_text = request.POST.get('remark_text', '').strip()
-        
-        remark_json = {}
-        if remark_tags_str:
-            try:
-                import json
-                remark_tags = json.loads(remark_tags_str)
-                if remark_tags:
-                    remark_json['tags'] = remark_tags
-            except:
-                pass
-        if remark_text:
-            remark_json['text'] = remark_text
-        
-        remark_final = remark_json if remark_json else None
+        if not edit_order(request, order, IPOName):
+            # refused (a problem with the values): back to the edit page, which shows the messages
+            return redirect(f"/{IPOid}/EditOrder/{OrderId}/{Grpf}/{OrCtf}/{InTyf}?page={page_number}")
+    return redirect(f"/{IPOid}/Order/{Grpf}/{OrCtf}/{InTyf}?page={page_number}")
 
-        try:
-            if OrderCategory == 'Subject To':
-                Order.objects.get(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=InvestorType, Rate=Rate,
-                        OrderCategory=OrderCategory, OrderType=OrderType, Quantity=Qty, OrderDate=OrderDate, OrderTime=OrderTime,Method=RateOrPremium, remark=remark_final)
-            elif InvestorType == 'OPTIONS' :
-                Order.objects.get(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=InvestorType, Rate=Rate,
-                        OrderCategory=OrderCategory, OrderType=OrderType, Quantity=Qty, OrderDate=OrderDate, OrderTime=OrderTime,Method=Strike_price, remark=remark_final)
-            else:
-                Order.objects.get(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=InvestorType, Rate=Rate,
-                        OrderCategory=OrderCategory, OrderType=OrderType, Quantity=Qty, OrderDate=OrderDate, OrderTime=OrderTime, remark=remark_final)
-        except:
-            var = 0
-            entry = Order.objects.get(user=request.user, id=OrderId)
-            orderdetailfilter = OrderDetail.objects.filter(user=request.user, Order_id=OrderId, OrderDetailPANNo = None)
-            orderdetail = orderdetailfilter.count()
-            entry.OrderGroup_id = gid
-            entry.OrderIPOName = IPOName
-            entry.InvestorType = InvestorType
-            entry.OrderCategory = OrderCategory
-            if OrderCategory == 'Subject To':
-                if RateOrPremium != None and RateOrPremium != '' and RateOrPremium == 'on':
-                    entry.Method = 'Premium'
-                else:
-                    entry.Method = None
-                    
-            if InvestorType == 'OPTIONS':
-                entry.Method = Strike_price
-            
-            entry.OrderType = OrderType
-            entry.Rate = Rate
-            entry.OrderTime = OrderTime
-            entry.OrderDate = OrderDate
-            entry.Telly = False
-            entry.remark = remark_final
-            
-            if order.Quantity == float(Qty):
-                entry.Rate = Rate
-                entry.Quantity = order.Quantity
-                try:
-                    entry.save()
-                except:
-                    var = 3
-            elif order.Quantity < float(Qty):
-                user = request.user
-                O_limit  = CustomUser.objects.get( username = user)
-                if O_limit.Order_limit is not None :
-                    n = int(float(Qty)-order.Quantity)
-                    BUY_Count = OrderDetail.objects.filter(user=user,Order__OrderIPOName_id= IPOid).count()
-                    Sum_Qty = int(BUY_Count) + int(n)
-                    Limit  = int(O_limit.Order_limit)
-                    if Sum_Qty >= Limit + 1:
-                        messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                        return redirect(f"/{IPOid}/Order/{Grpf}/{OrCtf}/{InTyf}?page={page_number}")    
+#change rate fun
 
-                entry.Quantity = Qty
-                try:
-                    entry.save()
-                except:
-                    var = 3
-
-                if OrderCategory != 'Premium' and InvestorType != 'OPTIONS':
-                    n = int(float(Qty)-order.Quantity)
-                    for i in range(0, n):
-                        orderdetail1 = OrderDetail(user=uid, Order_id = entry.id)
-                        orderdetail1.save()
-            else:
-                if OrderCategory != 'Premium':
-                    j = 0
-                    k = (order.Quantity-float(Qty))
-
-                    if k <= orderdetail:
-                        for i in orderdetailfilter:       
-                            if j < k:
-                                i.delete()
-                                j+=1
-                        entry.Quantity = Qty
-                        try:
-                            entry.save()
-                        except:
-                            var = 3
-
-                    else:
-                        var = 2
-                        if InvestorType == 'OPTIONS':
-                            entry.Quantity = float(Qty)
-                            var = None
-                        else:
-                            entry.Quantity = order.Quantity
-                        try:
-                            entry.save()
-                        except:
-                            var = 3
-                else:
-                    entry.Quantity = Qty
-                    try:
-                        entry.save()
-                    except:
-                        var=3
-
-            calculate(IPOid, request.user,entry.id)
-
-        if var == 1:
-            messages.error(
-            request, 'Order values are same')
-        elif var == 2:
-            messages.success(request, 'Order Modified') 
-            
-            messages.error(request, 'Error : Only Blank PAN entry in OrderDetail can be deleted')
-            error_message = f"No. of Blank PAN Entry: {orderdetail}"
-            messages.error(request, error_message)
-        elif var == 3:
-            messages.error(
-            request, 'Order Not Modified')
-        else:        
-            messages.success(
-            request, 'Order Modified successfully')
-        
-    return redirect(f"/{IPOid}/Order/{Grpf}/{OrCtf}/{InTyf}?page={page_number}")    
-
-#change rate fun 
 @allowed_users(allowed_roles=['Broker'])
 def EditOrderRate(request, IPOid, OrderId, GrpName, OrderCategory, InvestorType):
     userid = request.user
@@ -5033,6 +5425,347 @@ def SetRate(request, IPOid):
 def is_valid_queryparam(param):
     return param != '' and param is not None
 
+def get_ipo_lot_size(ipo, investor_type):
+    """Returns the lot size for the given IPO and investor type, defaulting to 1."""
+    if not ipo:
+        return 1
+    if investor_type == "RETAIL":
+        return ipo.LotSizeRetail or getattr(ipo, 'LotSize', 1) or 1
+    elif investor_type == "SHNI":
+        return ipo.LotSizeSHNI or 1
+    elif investor_type == "BHNI":
+        return ipo.LotSizeBHNI or 1
+    return getattr(ipo, 'LotSize', 1) or 1
+
+def compute_status_category_totals(dict_count, dict_avg, dict_amount, net_count, net_avg, net_amount, ipo=None):
+    """
+    Computes TOTAL (across RETAIL, SHNI, BHNI) for Kostak and SubjectTo categories.
+    Populates dict_count, dict_avg, dict_amount, net_count, net_avg, net_amount in-place.
+    """
+    investor_types = ['RETAIL', 'SHNI', 'BHNI']
+    categories = ['Kostak', 'SubjectTo', 'Subject To']
+
+    for category in categories:
+        # 1. BUY Totals
+        buy_count_total = sum(dict_count.get(f"{category}{inv}BUYCount", 0) for inv in investor_types)
+        buy_amount_total = sum(dict_amount.get(f"{category}{inv}BUYAmount", 0) for inv in investor_types)
+        buy_avg_total = (buy_amount_total / buy_count_total) if buy_count_total else 0
+
+        dict_count[f"{category}TOTALBUYCount"] = buy_count_total
+        dict_amount[f"{category}TOTALBUYAmount"] = buy_amount_total
+        dict_avg[f"{category}TOTALBUYAvg"] = round(buy_avg_total, 2)
+
+        # 2. SELL Totals
+        sell_count_total = sum(dict_count.get(f"{category}{inv}SELLCount", 0) for inv in investor_types)
+        sell_amount_total = sum(dict_amount.get(f"{category}{inv}SELLAmount", 0) for inv in investor_types)
+        sell_avg_total = (sell_amount_total / sell_count_total) if sell_count_total else 0
+
+        dict_count[f"{category}TOTALSELLCount"] = sell_count_total
+        dict_amount[f"{category}TOTALSELLAmount"] = sell_amount_total
+        dict_avg[f"{category}TOTALSELLAvg"] = round(sell_avg_total, 2)
+
+        # 3. NET Totals
+        net_count_total = buy_count_total - sell_count_total
+        net_amount_total = buy_amount_total - sell_amount_total
+        if net_count_total != 0:
+            net_avg_total = net_amount_total / net_count_total
+        else:
+            net_avg_total = 0
+            net_amount_total = sell_amount_total - buy_amount_total
+
+        net_count[f"{category}TOTALNetCount"] = net_count_total
+        net_amount[f"{category}TOTALNetAmount"] = round(net_amount_total, 2)
+        net_avg[f"{category}TOTALNetAvg"] = round(net_avg_total, 2)
+
+        # Subject To Application vs Premium average variations
+        if category in ["Subject To", "SubjectTo"]:
+            dict_avg[f"{category}TOTALBUYAvgApp"] = round(buy_avg_total, 2)
+            dict_avg[f"{category}TOTALSELLAvgApp"] = round(sell_avg_total, 2)
+            net_avg[f"{category}TOTALNetAvgApp"] = round(net_avg_total, 2)
+
+            retail_lot = get_ipo_lot_size(ipo, "RETAIL") if ipo else 1
+            dict_avg[f"{category}TOTALBUYAvgPrem"] = round(buy_avg_total / retail_lot, 2) if retail_lot else 0
+            dict_avg[f"{category}TOTALSELLAvgPrem"] = round(sell_avg_total / retail_lot, 2) if retail_lot else 0
+            net_avg[f"{category}TOTALNetAvgPrem"] = round(net_avg_total / retail_lot, 2) if retail_lot else 0
+
+def get_dynamic_filter_options(
+    orders_qs, 
+    userid, 
+    selected_group=None, 
+    selected_category=None, 
+    selected_investor_type=None,
+    prefix=""
+):
+    """
+    Returns only the Groups, OrderCategories, and InvestorTypes 
+    that actually have orders in `orders_qs`.
+    """
+    ALL_CATEGORIES = ['Kostak', 'Subject To', 'CALL', 'PUT', 'Premium']
+    INVESTOR_TYPE_MAP = [
+        ('RETAIL', 'Retail'),
+        ('SHNI', 'SHNI'),
+        ('BHNI', 'BHNI'),
+        ('OPTIONS', 'OPTIONS'),
+        ('PREMIUM', 'Premium'),
+    ]
+
+    # 1. Distinct Groups that have orders
+    group_col = f"{prefix}OrderGroup_id"
+    order_group_ids = orders_qs.exclude(**{f"{prefix}OrderGroup": None}).values_list(group_col, flat=True).distinct()
+    Group = GroupDetail.objects.filter(user=userid, id__in=order_group_ids)
+    if is_valid_queryparam(selected_group) and selected_group != 'All':
+        Group = (Group | GroupDetail.objects.filter(user=userid, GroupName=selected_group)).distinct()
+
+    # 2. Distinct Categories
+    cat_col = f"{prefix}OrderCategory"
+    raw_cats = set(orders_qs.exclude(**{cat_col: None}).values_list(cat_col, flat=True).distinct())
+    normalized_cats = {'Subject To' if c == 'SubjectTo' else c for c in raw_cats if c}
+    if is_valid_queryparam(selected_category) and selected_category != 'All':
+        normalized_cats.add(selected_category)
+    available_categories = [c for c in ALL_CATEGORIES if c in normalized_cats]
+    for c in sorted(normalized_cats):
+        if c not in available_categories:
+            available_categories.append(c)
+
+    # 3. Distinct Investor Types
+    inv_col = f"{prefix}InvestorType"
+    raw_invs = set(orders_qs.exclude(**{inv_col: None}).values_list(inv_col, flat=True).distinct())
+    raw_invs_upper = {inv.upper() for inv in raw_invs if inv}
+    if is_valid_queryparam(selected_investor_type) and selected_investor_type != 'All':
+        raw_invs_upper.add(selected_investor_type.upper())
+    available_investor_types = [(val, label) for val, label in INVESTOR_TYPE_MAP if val in raw_invs_upper]
+    for inv in sorted(raw_invs):
+        if inv and inv.upper() not in [val for val, _ in INVESTOR_TYPE_MAP]:
+            available_investor_types.append((inv, inv))
+
+    return Group, available_categories, available_investor_types
+
+
+class _AttrRow(dict):
+    """A dict whose keys also read as attributes (row.Rate == row['Rate']), like a pandas row but cheap."""
+    __slots__ = ()
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name)
+
+
+def existing_pans_map(owner, ipo_id, ordtyp, restricted_group_id=None, pans=None):
+    """PAN -> [{id, investor_type, is_shareholder}] of the applications of one IPO side that already hold the PAN.
+
+    Used by the duplicate-PAN check of Order Detail's Update All. `pans` limits the map to those PANs
+    (the ones typed on screen); `restricted_group_id` limits it to one group (guest link / customer login),
+    so nobody learns the PANs of another group.
+    """
+    rows = OrderDetail.objects.filter(
+        user=owner, Order__OrderIPOName_id=ipo_id, Order__OrderType=ordtyp
+    ).exclude(OrderDetailPANNo=None)
+    if restricted_group_id:
+        rows = rows.filter(Order__OrderGroup_id=restricted_group_id)
+    if pans is not None:
+        rows = rows.filter(OrderDetailPANNo__PANNo__in=list(pans))
+    out = {}
+    for ep in rows.values('OrderDetailPANNo__PANNo', 'id', 'Order__InvestorType', 'Order__remark'):
+        p = ep['OrderDetailPANNo__PANNo'].upper().strip()
+        inv_type = (ep['Order__InvestorType'] or '').upper().strip()
+        rem_str = format_remark(ep.get('Order__remark')).lower()
+        is_sh = (inv_type in SHAREHOLDER_INVESTOR_TYPES) and ("shareholder" in rem_str)
+        out.setdefault(p, []).append({'id': ep['id'], 'investor_type': inv_type, 'is_shareholder': is_sh})
+    return out
+
+
+def _order_detail_viewer(request, IPOid, body):
+    """Whose applications of this IPO may be read by an Order Detail lookup: (owner id, group id or None, None),
+    or (None, None, error response). A share-link guest and a customer login are held to their one group."""
+    restricted_group_id = None
+    if body.get('guest') and request.session.get(f'access_auth_{IPOid}', False):
+        owner = request.session.get(f'link_owner_{IPOid}')
+        restricted_group_id = _guest_link_group_id(request, IPOid)
+        if not owner or not restricted_group_id:
+            return None, None, JsonResponse({'status': 'error', 'message': 'This link is not valid any more.'}, status=403)
+    elif request.user.is_authenticated:
+        if request.user.groups.filter(name='Broker').exists():
+            owner = request.user.id
+        elif request.user.groups.filter(name='Customer').exists() and request.user.Broker_id:
+            owner = request.user.Broker_id
+            restricted_group_id = request.user.Group_id
+            if not restricted_group_id:
+                return None, None, JsonResponse({'status': 'error', 'message': 'Not authorized.'}, status=403)
+        else:
+            return None, None, JsonResponse({'status': 'error', 'message': 'Not authorized.'}, status=403)
+    else:
+        return None, None, JsonResponse({'status': 'error', 'message': 'Authentication required.'}, status=403)
+
+    if not CurrentIpoName.objects.filter(id=IPOid, user_id=owner).exists():
+        return None, None, JsonResponse({'status': 'error', 'message': 'Not found.'}, status=404)
+    return owner, restricted_group_id, None
+
+
+def order_detail_existing_pans(request, IPOid, Ordtyp):
+    """POST {pans: [...], guest: bool} -> {status, existing_pans} for the PANs asked, as the viewer may see them."""
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST only.'}, status=405)
+    if Ordtyp not in ('BUY', 'SELL') or not str(IPOid).isdigit():
+        return JsonResponse({'status': 'error', 'message': 'Unknown IPO or order type.'}, status=400)
+    try:
+        body = json.loads(request.body or b'{}')
+    except (ValueError, TypeError):
+        return JsonResponse({'status': 'error', 'message': 'Bad request.'}, status=400)
+    pans = body.get('pans') if isinstance(body, dict) else None
+    if not isinstance(pans, list) or len(pans) > 20000:
+        return JsonResponse({'status': 'error', 'message': 'Bad request.'}, status=400)
+    pans = {str(p).upper().strip() for p in pans if isinstance(p, str) and p.strip()}
+
+    owner, restricted_group_id, refusal = _order_detail_viewer(request, IPOid, body)
+    if refusal:
+        return refusal
+    return JsonResponse({'status': 'success',
+                         'existing_pans': existing_pans_map(owner, IPOid, Ordtyp, restricted_group_id, pans)})
+
+
+def order_detail_pan_details(request, IPOid, Ordtyp):
+    """POST {pan (or pans: up to 50), guest: bool} -> {status, name, rows}: every BUY and SELL application of the
+    PAN(s) in this IPO, as the viewer may see them. Read only. Guests get no amounts (they have no billing pages)."""
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST only.'}, status=405)
+    if Ordtyp not in ('BUY', 'SELL') or not str(IPOid).isdigit():
+        return JsonResponse({'status': 'error', 'message': 'Unknown IPO or order type.'}, status=400)
+    try:
+        body = json.loads(request.body or b'{}')
+    except (ValueError, TypeError):
+        body = None
+    if not isinstance(body, dict):
+        return JsonResponse({'status': 'error', 'message': 'Bad request.'}, status=400)
+    asked = body.get('pans') if isinstance(body.get('pans'), list) else [body.get('pan')]
+    pans = {str(p or '').upper().strip() for p in asked}
+    if not 0 < len(asked) <= 50 or not all(re.fullmatch(r'[A-Z]{5}[0-9]{4}[A-Z]', p) for p in pans):
+        return JsonResponse({'status': 'error', 'message': 'Type the full 10-character PAN, like ABCDE1234F.'}, status=400)
+    owner, restricted_group_id, refusal = _order_detail_viewer(request, IPOid, body)
+    if refusal:
+        return refusal
+
+    found = OrderDetail.objects.filter(user=owner, Order__OrderIPOName_id=IPOid, OrderDetailPANNo__PANNo__in=pans)
+    if restricted_group_id:
+        found = found.filter(Order__OrderGroup_id=restricted_group_id)
+    found = found.select_related('Order__OrderGroup', 'OrderDetailPANNo').order_by(
+        'Order__OrderType', 'Order__OrderDate', 'Order__OrderTime', 'id')
+
+    guest = bool(body.get('guest'))
+    name, rows = '', []
+    for detail in found:
+        order = detail.Order
+        name = name or detail.OrderDetailPANNo.Name
+        row = {'id': detail.id, 'pan': detail.OrderDetailPANNo.PANNo, 'client': detail.OrderDetailPANNo.Name,
+               'type': order.OrderType, 'group': order.OrderGroup.GroupName, 'category': order.OrderCategory,
+               'investor': order.InvestorType or '', 'rate': order.Rate, 'alloted': detail.AllotedQty,
+               'demat': detail.DematNumber, 'application': detail.ApplicationNumber,
+               'date': ' '.join(filter(None, [order.OrderDate.strftime('%b. %d, %Y') if order.OrderDate else '',
+                                              order.OrderTime.strftime('%I:%M %p') if order.OrderTime else '']))}
+        if not guest:
+            row['amount'] = round(detail.Amount or 0, 2)
+        rows.append(row)
+    return JsonResponse({'status': 'success', 'name': name, 'rows': rows})
+
+
+def detail_group_lists(details):
+    """The groups of a list of applications, for the share / mail popup of Order Detail.
+
+    Returns (all_groups, pending_groups), each a list of {'group_name', 'Group_emial'} in the order the
+    groups first appear (lowest application id first), one entry per group name:
+      - all_groups:     the client's group for an application with a PAN, the order's group for one without;
+      - pending_groups: the order's group of the applications without a PAN.
+    Two small grouped queries; it used to load every application of the IPO (tens of thousands of rows) as
+    model objects only to collect these names.
+    """
+    with_pan = (details.filter(OrderDetailPANNo__isnull=False)
+                .values('OrderDetailPANNo__Group__GroupName', 'OrderDetailPANNo__Group__Email')
+                .annotate(first_id=Min('id')).order_by())
+    without_pan = (details.filter(OrderDetailPANNo__isnull=True)
+                   .values('Order__OrderGroup__GroupName', 'Order__OrderGroup__Email')
+                   .annotate(first_id=Min('id')).order_by())
+    pan_rows = [(r['first_id'], r['OrderDetailPANNo__Group__GroupName'], r['OrderDetailPANNo__Group__Email'])
+                for r in with_pan]
+    pending_rows = sorted((r['first_id'], r['Order__OrderGroup__GroupName'], r['Order__OrderGroup__Email'])
+                          for r in without_pan)
+
+    def unique_by_name(rows):
+        out, seen = [], set()
+        for _, name, email in sorted(rows, key=lambda x: x[0]):
+            if name not in seen:
+                seen.add(name)
+                out.append({'group_name': name, 'Group_emial': email})
+        return out
+
+    return unique_by_name(pan_rows + pending_rows), unique_by_name(pending_rows)
+
+
+def get_squared_off_ids(entry, owner, ipoid, ordtyp, group='All', category='All', investor='All'):
+    """Calculate squared-off/settled record IDs that should be excluded from net view / open pending download."""
+    opposite_ordtyp = 'SELL' if ordtyp == 'BUY' else 'BUY'
+    opp_orders_qs = OrderDetail.objects.filter(
+        user=owner,
+        Order__OrderIPOName_id=ipoid,
+        Order__OrderType=opposite_ordtyp
+    )
+    if is_valid_queryparam(group) and group != 'All':
+        opp_orders_qs = opp_orders_qs.filter(Order__OrderGroup__GroupName=group)
+    if is_valid_queryparam(category) and category != 'All':
+        if category == 'Subject To':
+            opp_orders_qs = opp_orders_qs.filter(Q(Order__OrderCategory='Subject To') | Q(Order__OrderCategory='SubjectTo'))
+        else:
+            opp_orders_qs = opp_orders_qs.filter(Order__OrderCategory=category)
+    if is_valid_queryparam(investor) and investor != 'All':
+        opp_orders_qs = opp_orders_qs.filter(Order__InvestorType__iexact=investor)
+
+    opp_counts = {}
+    for item in opp_orders_qs.values('Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType').annotate(total=Count('id')):
+        opp_counts[(item['Order__OrderGroup__GroupName'] or '', item['Order__OrderCategory'] or '', item['Order__InvestorType'] or '')] = item['total']
+
+    curr_counts = {}
+    for item in entry.values('Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType').annotate(total=Count('id')):
+        curr_counts[(item['Order__OrderGroup__GroupName'] or '', item['Order__OrderCategory'] or '', item['Order__InvestorType'] or '')] = item['total']
+
+    squared_off_allowance = {k: min(c_count, opp_counts.get(k, 0)) for k, c_count in curr_counts.items()}
+    squared_off_ids = set()
+    usage_counter = {k: 0 for k in squared_off_allowance}
+
+    pending_records = entry.filter(OrderDetailPANNo=None).order_by('-Order__OrderDate', '-Order__OrderTime', '-id').values('id', 'Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType')
+    for r in pending_records:
+        k = (r['Order__OrderGroup__GroupName'] or '', r['Order__OrderCategory'] or '', r['Order__InvestorType'] or '')
+        limit = squared_off_allowance.get(k, 0)
+        if usage_counter.get(k, 0) < limit:
+            squared_off_ids.add(r['id'])
+            usage_counter[k] += 1
+    return squared_off_ids
+
+
+def auto_fill_settled_zero_allotment(ipoid, user):
+    """
+    When PreOpenPrice is set or updated, automatically assigns AllotedQty=0 to all
+    settled / squared-off OrderDetail rows that currently have no allotment (AllotedQty is None).
+    """
+    updated_order_ids = set()
+    for ordtyp in ('BUY', 'SELL'):
+        entry = OrderDetail.objects.filter(
+            user=user,
+            Order__OrderIPOName_id=ipoid,
+            Order__OrderType=ordtyp
+        )
+        settled_ids = get_squared_off_ids(entry, user, ipoid, ordtyp)
+        if settled_ids:
+            target_qs = entry.filter(id__in=settled_ids, AllotedQty__isnull=True)
+            if target_qs.exists():
+                order_ids = list(target_qs.values_list('Order_id', flat=True))
+                updated_order_ids.update(order_ids)
+                target_qs.update(AllotedQty=0)
+
+    # Recalculate amounts for all parent orders affected
+    if updated_order_ids:
+        panupload_calculate(ipoid, user.id, list(updated_order_ids))
+
+
 def get_rates_json(request, IPOid, Ordtyp):
     group = request.GET.get('group', 'All')
     category = request.GET.get('category', 'All')
@@ -5078,7 +5811,8 @@ def get_rates_json(request, IPOid, Ordtyp):
 #app-buy & app-sell oder details fun
 # @allowed_users(allowed_roles=['Broker', 'Customer'])
 def OrderDetailFunction(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None, InvestorType=None, OrderDate=None, OrderTime=None,Rate='All'):
-    has_session_access = request.session.get(f'access_auth_{IPOid}', False)
+    # Only apply session access if the user is actually visiting the shared link URL right now
+    has_session_access = request.session.get(f'access_auth_{IPOid}', False) and ('/access-link/' in request.path)
     if not request.user.is_authenticated and not has_session_access:
         return redirect('login') # Block unauthorized people
     
@@ -5101,31 +5835,32 @@ def OrderDetailFunction(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None
             IPOName = CurrentIpoName.objects.get(id=IPOid, user=request.user)
         else:
             entry = OrderDetail.objects.filter(
-                user=request.user.Broker_id, Order__OrderIPOName_id=IPOid, Order__OrderGroup_id=request.user.Group_id, Order__OrderType=Ordtyp, Order__InvestorType=InvestorType)
+                user=request.user.Broker_id, Order__OrderIPOName_id=IPOid, Order__OrderGroup_id=request.user.Group_id, Order__OrderType=Ordtyp)
             Group = GroupDetail.objects.filter(
                 user=request.user.Broker_id, id=request.user.Group_id)
             
             IPOName = CurrentIpoName.objects.get(
                 id=IPOid, user=request.user.Broker_id)
         
-    group_names_list = []
-    Panding_Pan_GroupList = []
-    
-    entry_for_gp = entry.select_related('OrderDetailPANNo__Group', 'Order__OrderGroup')
-    for order_detail_entry in entry_for_gp:
-        if order_detail_entry.OrderDetailPANNo:  # Check if OrderDetailPANNo is not null
-            group_name = order_detail_entry.OrderDetailPANNo.Group.GroupName
-            Group_emial = order_detail_entry.OrderDetailPANNo.Group.Email
-        else:
-            group_name = order_detail_entry.Order.OrderGroup.GroupName
-            Group_emial = order_detail_entry.Order.OrderGroup.Email
-            if not any(g['group_name'] == group_name for g in Panding_Pan_GroupList):
-                Panding_Pan_GroupList.append({'group_name':group_name,'Group_emial':Group_emial})
-        
-        if not any(g['group_name'] == group_name for g in group_names_list):
-            group_names_list.append({'group_name':group_name,'Group_emial':Group_emial})
-        
-    # unique_rates = entry.values_list('Order__Rate', flat=True).distinct().order_by('Order__Rate')z
+    # The one group this visitor is limited to, or None for a broker (who sees every group):
+    #   - share-link guest: the group of the link (Group_id is the link's GroupDetail, set above);
+    #   - Customer login:   the group the customer account belongs to.
+    # It is used below for the two pieces of page data that are printed into <script> blocks
+    # (the group list of the "share" popup and the existing-PAN map). Both were built from ALL groups of
+    # the IPO, so "view source" on one group's link showed the names of the broker's other groups and
+    # the PAN numbers of their clients.
+    if has_session_access:
+        restricted_group_id = Group_id.id
+    elif request.user.groups.filter(name='Broker').exists():
+        restricted_group_id = None
+    else:
+        restricted_group_id = request.user.Group_id
+
+    entry_for_gp = entry
+    if restricted_group_id:
+        entry_for_gp = entry_for_gp.filter(Order__OrderGroup_id=restricted_group_id)
+    group_names_list, Panding_Pan_GroupList = detail_group_lists(entry_for_gp)
+
     RateFilterValue = Rate
     Od_time = OrderTime
     Od_Date = OrderDate
@@ -5143,246 +5878,341 @@ def OrderDetailFunction(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None
         OrderTime = OrderTime[0:2] + ':' + OrderTime[2:4] + ':' + OrderTime[4:6]
         entry = entry.filter(Order__OrderTime = OrderTime)
 
-    AppTotal=len(entry)
-    Appwithoutpan=len(entry.filter(OrderDetailPANNo_id=None))
-    
-    unique_rates = entry.values_list('Order__Rate', flat=True).distinct().order_by('Order__Rate')
-
-    # if GrpName == None and OrderCategory == None and InvestorType == None:
-    #     Groupfilter = 'All'
-    #     IPOTypefilter = 'All'
-    #     InvestorTypeFilter = 'All'
-        
-    #     if IPOTypefilter == 'All' and Groupfilter=='All' and InvestorTypeFilter=="All":
-    #         pass
-    #     elif IPOTypefilter == 'All' and  Groupfilter=='All':
-    #         entry =  entry.filter(Order__InvestorType=InvestorTypeFilter)
-    #     elif IPOTypefilter == 'All' and InvestorTypeFilter=='All':   
-    #         entry = entry.filter(Order__OrderGroup__GroupName=Groupfilter)
-    #     elif InvestorTypeFilter=='All' and  Groupfilter=='All':
-    #         entry =  entry.filter(Order__OrderCategory=IPOTypefilter)
-    #     elif IPOTypefilter == 'All':   
-    #         entry = entry.filter(Order__OrderGroup__GroupName=Groupfilter, Order__InvestorType=InvestorTypeFilter)
-    #     elif Groupfilter=='All':
-    #         entry =  entry.filter(Order__OrderCategory=IPOTypefilter, Order__InvestorType=InvestorTypeFilter)
-    #     elif InvestorTypeFilter=='All':
-    #         entry =  entry.filter(Order__OrderCategory=IPOTypefilter, Order__OrderGroup__GroupName=Groupfilter)
-    #     else:
-    #         entry =  entry.filter(Order__OrderCategory=IPOTypefilter, Order__OrderGroup__GroupName=Groupfilter,Order__InvestorType=InvestorTypeFilter)
-    #     AppTotal=len(entry)
-    #     Appwithoutpan=len(entry.filter(OrderDetailPANNo_id=None))
-    
-    # else:
-    #     Groupfilter = unquote(GrpName)
-    #     IPOTypefilter = unquote(OrderCategory)
-    #     InvestorTypeFilter = InvestorType
-
-    #     if IPOTypefilter == 'All' and Groupfilter=='All' and InvestorTypeFilter=="All":
-    #         pass
-    #     elif IPOTypefilter == 'All' and  Groupfilter=='All':
-    #         entry =  entry.filter(Order__InvestorType=InvestorTypeFilter)
-    #     elif IPOTypefilter == 'All' and InvestorTypeFilter=='All':   
-    #         entry = entry.filter(Order__OrderGroup__GroupName=Groupfilter)
-    #     elif InvestorTypeFilter=='All' and  Groupfilter=='All':
-    #         entry =  entry.filter(Order__OrderCategory=IPOTypefilter)
-    #     elif IPOTypefilter == 'All':   
-    #         entry = entry.filter(Order__OrderGroup__GroupName=Groupfilter, Order__InvestorType=InvestorTypeFilter)
-    #     elif Groupfilter=='All':
-    #         entry =  entry.filter(Order__OrderCategory=IPOTypefilter, Order__InvestorType=InvestorTypeFilter)
-    #     elif InvestorTypeFilter=='All':
-    #         entry =  entry.filter(Order__OrderCategory=IPOTypefilter, Order__OrderGroup__GroupName=Groupfilter)
-    #     else:
-    #         entry =  entry.filter(Order__OrderCategory=IPOTypefilter, Order__OrderGroup__GroupName=Groupfilter,Order__InvestorType=InvestorTypeFilter)
-    #     AppTotal=len(entry)
-    #     Appwithoutpan=len(entry.filter(OrderDetailPANNo_id=None))
-    
-    if GrpName is None and OrderCategory is None and InvestorType is None:
-        Groupfilter = 'All'
-        IPOTypefilter = 'All'
-        InvestorTypeFilter = 'All'
-    else:
-        Groupfilter = unquote(GrpName)
-        IPOTypefilter = unquote(OrderCategory)
-        InvestorTypeFilter = InvestorType
-
-    # ---- Rate Normalize ----
-    if RateFilterValue == "None" or RateFilterValue is None:
-        RateFilterValue = 'All'
-    elif RateFilterValue != 'All':
-        RateFilterValue = float(RateFilterValue)
-    else:
-        RateFilterValue = RateFilterValue
-
-    # ---- Apply Filters ----
-    filters = {}
-
-    if IPOTypefilter != 'All':
-        filters['Order__OrderCategory'] = IPOTypefilter
-
-    if Groupfilter != 'All':
-        filters['Order__OrderGroup__GroupName'] = Groupfilter
-
-    if InvestorTypeFilter != 'All':
-        filters['Order__InvestorType'] = InvestorTypeFilter
-
-    if RateFilterValue != 'All':
-        filters['Order__Rate'] = float(RateFilterValue)
-
-    entry = entry.filter(**filters)
-
-    # ---- Counts ----
-    AppTotal = len(entry)
-    Appwithoutpan = len(entry.filter(OrderDetailPANNo_id=None))
-
     if request.method == "POST":
         if has_session_access:
-            user = request.session[f'link_owner_{IPOid}']
-            entry = OrderDetail.objects.filter(
-                    user=user, Order__OrderIPOName_id=IPOid, Order__OrderType=Ordtyp)
-            Groupfilter = unquote(GrpName)
+            Groupfilter = unquote(GrpName) if GrpName else 'All'
+            RateFilterValue = Rate if Rate != 'None' and Rate is not None else 'All'
         else:
-            if request.user.groups.all()[0].name == 'Broker':
-                entry = OrderDetail.objects.filter(
-                    user=request.user, Order__OrderIPOName_id=IPOid, Order__OrderType=Ordtyp)
-            else:
-                entry = OrderDetail.objects.filter(
-                    user=request.user.Broker_id, Order__OrderIPOName_id=IPOid, Order__OrderGroup_id=request.user.Group_id, Order__OrderType=Ordtyp)
-            Groupfilter = request.POST.get('Groupfilter', Groupfilter)
-            RateFilterValue = request.POST.get('RateFilterValue', 'All')
+            Groupfilter = request.POST.get('Groupfilter', 'All') or 'All'
+            RateFilterValue = request.POST.get('RateFilterValue', 'All') or 'All'
+        IPOTypefilter = request.POST.get('IPOTypefilter', 'All') or 'All'
+        InvestorTypeFilter = request.POST.get('InvestorTypeFilter', 'All') or 'All'
+        RemarkFilterValue = request.POST.get('RemarkFilterValue', 'All') or 'All'
+    else:
+        Groupfilter = request.GET.get('Groupfilter') or (unquote(GrpName) if GrpName else 'All')
+        IPOTypefilter = request.GET.get('IPOTypefilter') or (unquote(OrderCategory) if OrderCategory else 'All')
+        InvestorTypeFilter = request.GET.get('InvestorTypeFilter') or (InvestorType if InvestorType else 'All')
+        RateFilterValue = request.GET.get('RateFilterValue') or (Rate if Rate != 'None' and Rate is not None else 'All')
+        RemarkFilterValue = request.GET.get('RemarkFilterValue') or 'All'
 
-        IPOTypefilter = request.POST.get('IPOTypefilter', '')
-        InvestorTypeFilter = request.POST.get('InvestorTypeFilter', '')
-        if Groupfilter == '' or Groupfilter == None:
-            Groupfilter = 'All'
-        if IPOTypefilter == '' or IPOTypefilter == None:
-            IPOTypefilter = 'All'
-        if InvestorTypeFilter == '' or InvestorTypeFilter == None:
-            InvestorTypeFilter = 'All'
-        if RateFilterValue == '' or RateFilterValue == None:
-            RateFilterValue = 'All'
+    view_mode = request.GET.get('view_mode') or request.POST.get('view_mode') or 'net'
 
-        unique_rates = entry.values_list('Order__Rate', flat=True).distinct().order_by('Order__Rate')
-        
-        if is_valid_queryparam(Groupfilter) and Groupfilter != 'All':
-            entry = entry.filter(Order__OrderGroup__GroupName=Groupfilter)
-        if is_valid_queryparam(IPOTypefilter) and IPOTypefilter != 'All':
-            entry = entry.filter(Order__OrderCategory=IPOTypefilter)
-        if is_valid_queryparam(InvestorTypeFilter) and InvestorTypeFilter != 'All':
-            entry = entry.filter(Order__InvestorType=InvestorTypeFilter)
-        if is_valid_queryparam(RateFilterValue) and RateFilterValue != 'All':
-            entry = entry.filter(Order__Rate=float(RateFilterValue))
-        
-        Groupfilter = Groupfilter
-        IPOTypefilter = IPOTypefilter
-        InvestorTypeFilter = InvestorTypeFilter
-        if RateFilterValue != 'All':
-            RateFilterValue = float(RateFilterValue)
-        else:
-            RateFilterValue = RateFilterValue
-        AppTotal=len(entry)
-        Appwithoutpan=len(entry.filter(OrderDetailPANNo_id=None))
+    if Groupfilter == '' or Groupfilter is None:
+        Groupfilter = 'All'
+    if IPOTypefilter == '' or IPOTypefilter is None:
+        IPOTypefilter = 'All'
+    if InvestorTypeFilter == '' or InvestorTypeFilter is None:
+        InvestorTypeFilter = 'All'
+    if RateFilterValue == '' or RateFilterValue is None or RateFilterValue == 'None':
+        RateFilterValue = 'All'
+    if RemarkFilterValue == '' or RemarkFilterValue is None:
+        RemarkFilterValue = 'All'
 
-        if OrderDate != None and OrderTime!= None:
-            OrderDate = OrderDate[0:4] + OrderDate[5:7] + OrderDate[8:10]
-            OrderTime = OrderTime[0:2] + OrderTime[3:5] + OrderTime[6:8]
-    
-    page_obj = None
-    try:
-        page_size = request.POST.get('page_size')
-        if page_size != '' and page_size != None:
-            request.session['page_size'] = page_size
-        else:
-            page_size = 50
-    except:
-        page_size = 50
-        
-    Data = []
+    # Dynamic filter options from base orders
     if has_session_access:
         user = request.session[f'link_owner_{IPOid}']
-        entry = (
-                entry
-                .select_related("Order", "Order__OrderGroup", "OrderDetailPANNo", "OrderDetailPANNo__Group")
-                .filter(user=user, Order__OrderIPOName_id=IPOid, Order__OrderType=Ordtyp)
-                .order_by("Order__OrderGroup__GroupName", "-Order__OrderDate", "-Order__OrderTime", "-id")
-            )
+        link_id = request.session[f'access']
+        Group_id = SharedLink.objects.get(id=link_id).group
+        Group = GroupDetail.objects.filter(user=user, GroupName=Group_id)
+        _, available_categories, available_investor_types = get_dynamic_filter_options(
+            entry, user, Groupfilter, IPOTypefilter, InvestorTypeFilter, prefix="Order__"
+        )
     else:
-        if request.user.groups.all()[0].name == 'Broker':
-            entry = (
-                entry
-                .select_related("Order", "Order__OrderGroup", "OrderDetailPANNo", "OrderDetailPANNo__Group")
-                .filter(user=request.user, Order__OrderIPOName_id=IPOid, Order__OrderType=Ordtyp)
-                .order_by("Order__OrderGroup__GroupName", "-Order__OrderDate", "-Order__OrderTime", "-id")
-            )
+        filter_user = request.user if request.user.groups.all()[0].name == 'Broker' else request.user.Broker_id
+        Group, available_categories, available_investor_types = get_dynamic_filter_options(
+            entry, filter_user, Groupfilter, IPOTypefilter, InvestorTypeFilter, prefix="Order__"
+        )
+
+    # Remark filter: the remarks that really exist on this list's orders (as the Orders page does), shown as text
+    remark_map = {}
+    for raw_r in entry.exclude(Order__remark__isnull=True).values_list('Order__remark', flat=True).distinct():
+        formatted = format_remark(raw_r)
+        if formatted:
+            remark_map.setdefault(formatted, []).append(raw_r)
+    unique_remarks = sorted(remark_map.keys(), key=str.casefold)
+
+    # Apply filters
+    if is_valid_queryparam(Groupfilter) and Groupfilter != 'All':
+        entry = entry.filter(Order__OrderGroup__GroupName=Groupfilter)
+    if is_valid_queryparam(IPOTypefilter) and IPOTypefilter != 'All':
+        if IPOTypefilter == 'Subject To':
+            entry = entry.filter(Q(Order__OrderCategory='Subject To') | Q(Order__OrderCategory='SubjectTo'))
         else:
-            entry = (
-                entry
-                .select_related("Order", "Order__OrderGroup", "OrderDetailPANNo", "OrderDetailPANNo__Group")
-                .filter(user=request.user.Broker_id, Order__OrderIPOName_id=IPOid, Order__OrderGroup_id=request.user.Group_id, Order__OrderType=Ordtyp)
-                .order_by("Order__OrderGroup__GroupName", "-Order__OrderDate", "-Order__OrderTime", "-id")
-            )
+            entry = entry.filter(Order__OrderCategory=IPOTypefilter)
+    if is_valid_queryparam(InvestorTypeFilter) and InvestorTypeFilter != 'All':
+        entry = entry.filter(Order__InvestorType__iexact=InvestorTypeFilter)
+    if is_valid_queryparam(RemarkFilterValue) and RemarkFilterValue != 'All':
+        if RemarkFilterValue in remark_map:
+            entry = entry.filter(remark_in_q('Order__remark', remark_map[RemarkFilterValue]))
+        else:
+            entry = entry.filter(Order__remark__icontains=RemarkFilterValue)
+
+    # Rate filter: the rates that exist under the OTHER filters (group, category, investor, remark). A rate that was
+    # chosen stays chosen while it is still on offer; one that is not any more goes back to All.
+    # (in the Net view the rows that are settled against the opposite side are not in the table, so their rates are not offered)
+    rate_entry = entry
+    rate_squared_off_ids = None
+    if view_mode == 'net':
+        if has_session_access:
+            rate_owner = request.session[f'link_owner_{IPOid}']
+        else:
+            rate_owner = request.user if request.user.groups.all()[0].name == 'Broker' else request.user.Broker_id
+        rate_squared_off_ids = get_squared_off_ids(
+            entry=entry, owner=rate_owner, ipoid=IPOid, ordtyp=Ordtyp,
+            group=Groupfilter, category=IPOTypefilter, investor=InvestorTypeFilter)
+        rate_entry = entry.exclude(id__in=rate_squared_off_ids)
+    unique_rates = list(rate_entry.values_list('Order__Rate', flat=True).distinct().order_by('Order__Rate'))
+    if is_valid_queryparam(RateFilterValue) and RateFilterValue != 'All':
+        try:
+            wanted_rate = float(RateFilterValue)
+        except (ValueError, TypeError):
+            wanted_rate = None
+        if wanted_rate is not None and any(r is not None and float(r) == wanted_rate for r in unique_rates):
+            entry = entry.filter(Order__Rate=wanted_rate)
+            RateFilterValue = wanted_rate
+        else:
+            RateFilterValue = 'All'
+
+    AppTotal = entry.count()
+    Appwithoutpan = entry.filter(OrderDetailPANNo_id=None).count()
+
+    # Netting calculation: compute matched/squared-off quantities against opposite orders
+    if has_session_access:
+        net_user = request.session[f'link_owner_{IPOid}']
+    else:
+        net_user = request.user if request.user.groups.all()[0].name == 'Broker' else request.user.Broker_id
+
+    if rate_squared_off_ids is not None and RateFilterValue == 'All':
+        # no rate chosen: `entry` is exactly what the Rate dropdown above already netted, same owner and filters
+        squared_off_ids = rate_squared_off_ids
+    else:
+        squared_off_ids = get_squared_off_ids(
+            entry=entry,
+            owner=net_user,
+            ipoid=IPOid,
+            ordtyp=Ordtyp,
+            group=Groupfilter,
+            category=IPOTypefilter,
+            investor=InvestorTypeFilter
+        )
+    total_squared_off_for_view = len(squared_off_ids)
+
+    NetAppTotal = max(0, AppTotal - total_squared_off_for_view)
+    NetPendingPan = max(0, Appwithoutpan - total_squared_off_for_view)
+
+    if request.method == "POST" and OrderDate is not None and OrderTime is not None:
+        OrderDate = OrderDate[0:4] + OrderDate[5:7] + OrderDate[8:10]
+        OrderTime = OrderTime[0:2] + OrderTime[3:5] + OrderTime[6:8]
+    
+    page_obj = None
+    default_page_size = 'All' if has_session_access else 50
+    try:
+        page_size = request.POST.get('page_size') or request.GET.get('page_size') or default_page_size
+        if page_size != 'All':
+            page_size = int(page_size)
+    except:
+        page_size = default_page_size
+
+    every_application = entry           # what AppTotal counts; the Net view's table below leaves the settled ones out
+    # If view_mode is 'net', exclude squared-off records from the paginated queryset
+    # This ensures exactly `page_size` (e.g. 50) open rows are displayed on the page without gaps!
+    box = request.GET.get('AllotmentFilter') or request.POST.get('AllotmentFilter') or ''
+    if has_session_access or box not in ALLOTMENT_BOXES:
+        box = ''
+    if box:             # the chosen box lists all the rows it counts, the settled ones too
+        entry = every_application.filter(_allotment_box_q(box, request.session.get(f'pan_errors:{IPOid}:{Ordtyp}', [])))
+    elif view_mode == 'net':
+        entry = entry.exclude(id__in=squared_off_ids)
+
+    chunk_total = 0
+    chunk_offset = 0
+    Data = []
+    # No .distinct(): every join here follows a foreign key forwards, so a row cannot come twice; DISTINCT only made
+    # the list and its COUNT(*) sort / de-duplicate all rows of the IPO side on every request.
+    entry = entry.select_related("Order", "Order__OrderGroup", "OrderDetailPANNo", "OrderDetailPANNo__Group")
 
     ordering = [
-        "OrderDetailPANNo",      # This handles the "blank" requirement
         "Order__OrderGroup__GroupName", 
         "-Order__OrderDate", 
         "-Order__OrderTime", 
         "-id"
     ]
     entry = entry.order_by(*ordering)
+    
+    sort_mapping = {
+        0: 'id',
+        1: 'Order__OrderGroup__GroupName',
+        2: 'Order__OrderCategory',
+    }
+    col_offset = 0
+    if IPOName.IPOType == "MAINBOARD":
+        sort_mapping[3] = 'Order__InvestorType'
+        col_offset = 1
+
+    sort_mapping[3 + col_offset] = 'Order__Rate'
+    # PAN column sorting is handled with custom tiering below
+    sort_mapping[4 + col_offset] = 'OrderDetailPANNo__PANNo'
+    sort_mapping[5 + col_offset] = 'OrderDetailPANNo__Name'
+    sort_mapping[6 + col_offset] = 'AllotedQty'
+    sort_mapping[7 + col_offset] = 'DematNumber'
+    sort_mapping[8 + col_offset] = 'ApplicationNumber'
+    sort_mapping[9 + col_offset] = ('Order__OrderDate', 'Order__OrderTime')
+    sort_mapping[10 + col_offset] = 'Order__remark'
+    
+    pan_col_index = str(4 + col_offset)
+    req_sort_col = request.POST.get('sort_col') or request.GET.get('sort_col') or ''
+    req_sort_dir = request.POST.get('sort_dir') or request.GET.get('sort_dir') or 'desc'
+
+    if req_sort_col == pan_col_index:
+        # Tiering:
+        # ASC:  1 = Filled PANs (A-Z) -> 2 = Squared Off -> 3 = Empty (Enter PAN)
+        # DESC: 1 = Empty (Enter PAN) -> 2 = Squared Off -> 3 = Filled PANs (A-Z)
+        # Note: A record is squared-off in PAN column only if it has NO PAN and its id is in squared_off_ids
+        sq_id_list = list(squared_off_ids)
+        if req_sort_dir == 'asc':
+            tier_expr = Case(
+                When(OrderDetailPANNo__isnull=False, then=Value(1)),
+                When(id__in=sq_id_list, then=Value(2)),
+                default=Value(3),
+                output_field=IntegerField()
+            )
+            entry = entry.annotate(pan_tier=tier_expr).order_by(
+                'pan_tier',
+                'OrderDetailPANNo__PANNo',
+                '-Order__OrderDate',
+                '-Order__OrderTime',
+                '-id'
+            )
+        else:
+            tier_expr = Case(
+                When(OrderDetailPANNo__isnull=True, id__in=sq_id_list, then=Value(2)),
+                When(OrderDetailPANNo__isnull=True, then=Value(1)),
+                default=Value(3),
+                output_field=IntegerField()
+            )
+            entry = entry.annotate(pan_tier=tier_expr).order_by(
+                'pan_tier',
+                'OrderDetailPANNo__PANNo',
+                '-Order__OrderDate',
+                '-Order__OrderTime',
+                '-id'
+            )
+        sort_col = pan_col_index
+        sort_dir = req_sort_dir
+    elif req_sort_col == str(6 + col_offset):
+        # Alloted Qty works like the PAN column: DESC = rows with no quantity first, then the largest quantity down;
+        # ASC = smallest quantity up, rows with no quantity last (plain NULL ordering differs between SQLite and MySQL).
+        qty_order = F('AllotedQty').asc(nulls_last=True) if req_sort_dir == 'asc' else F('AllotedQty').desc(nulls_first=True)
+        entry = entry.order_by(qty_order, '-Order__OrderDate', '-Order__OrderTime', '-id')
+        sort_col = req_sort_col
+        sort_dir = req_sort_dir
+    else:
+        entry, sort_col, sort_dir = apply_global_sorting(entry, request, sort_mapping, default_sort=(F('OrderDetailPANNo__PANNo').asc(nulls_first=True), '-Order__OrderDate', '-Order__OrderTime'), default_sort_dir='desc')
+        if not sort_col:
+            sort_col = pan_col_index
+            sort_dir = 'desc'
+
     if entry is not None and entry.exists():
+        # Only the columns the table draws, as plain values (no model objects): at "All" with 46,000 rows the
+        # model objects alone took seconds.
+        rows_qs = entry.values(
+            'id', 'AllotedQty', 'DematNumber', 'ApplicationNumber',
+            'Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__OrderType', 'Order__InvestorType',
+            'Order__Rate', 'Order__remark', 'Order__OrderDate', 'Order__OrderTime',
+            'OrderDetailPANNo_id', 'OrderDetailPANNo__PANNo', 'OrderDetailPANNo__Name')
         if page_size == 'All':
-            paginator = Paginator(entry,len(entry))
+            paginator = Paginator(rows_qs, max(rows_qs.count(), 1))
             page_number = request.GET.get('page')
             page_obj = paginator.get_page(page_number)
         else:
-            paginator = Paginator(entry, page_size)
+            paginator = Paginator(rows_qs, _rows_per_page(page_size))
             page_number = request.GET.get('page')
             page_obj = paginator.get_page(page_number)
         start_index = (page_obj.number - 1) * page_obj.paginator.per_page
+        # "All" with many rows is sent in chunks: the first ORDER_DETAIL_CHUNK rows now, the next ones when the page
+        # asks (chunk_offset), and row_index for a paste that goes past the rows drawn. All rows stay reachable; a
+        # 30,000-row page (66 MB of HTML) made the browser tab run out of memory.
+        chunk_total = paginator.count if (page_size == 'All' and paginator.count > ORDER_DETAIL_CHUNK) else 0
+        rows_source = page_obj
+        if chunk_total:
+            try:
+                chunk_offset = max(int(request.GET.get('chunk_offset') or request.GET.get('offset') or 0), 0)
+            except ValueError:
+                chunk_offset = 0
+            chunk_limit = ORDER_DETAIL_CHUNK
+            if request.GET.get('row_index') == '1':
+                try:
+                    chunk_limit = min(max(int(request.GET.get('limit') or ORDER_DETAIL_CHUNK), 1), chunk_total)
+                except ValueError:
+                    pass
+            # a final id key keeps the chunks from overlapping or skipping rows when the sort column has ties
+            rows_source = rows_qs.order_by(*rows_qs.query.order_by, 'id')[chunk_offset:chunk_offset + chunk_limit]
+            start_index = chunk_offset
         Data = []
-        for i, order_detail in enumerate(page_obj, start=start_index + 1):
-            pan = order_detail.OrderDetailPANNo  # cached from select_related
-            order = order_detail.Order           # cached from select_related
-            group = order.OrderGroup             # cached
-            
+        for i, r in enumerate(rows_source, start=start_index + 1):
+            has_pan = r['OrderDetailPANNo_id'] is not None
+            alloted = float(r['AllotedQty']) if r['AllotedQty'] is not None else ''
+            group_name = r['Order__OrderGroup__GroupName']
             Data.append({
-                'id': order_detail.id,
+                'id': r['id'],
                 'sr_no': i,
-                'OrderGroup': group.GroupName if group else '',
-                'OrderCategory': order.OrderCategory,
-                'OrderType': order.OrderType,
-                'InvestorType': order.InvestorType,
-                'Rate': order.Rate,
-                'PANNo': pan.PANNo if pan else '',
-                'Name': pan.Name if pan else '',
-                'Client_id': pan.id if pan else '',
-                'client_Name': pan.Name if pan else '',
-                'AllotedQty': float(order_detail.AllotedQty) if order_detail.AllotedQty is not None else '',
-                'Alloted_qty': float(order_detail.AllotedQty) if order_detail.AllotedQty is not None else '',
-                'DematNumber': order_detail.DematNumber or '',
-                'Demate_number': order_detail.DematNumber or '',
-                'ApplicationNumber': order_detail.ApplicationNumber or '',
-                'Application_Number': order_detail.ApplicationNumber or '',
-                'Remark': format_remark(order.remark) or "-",
-                'Date': order.OrderDate,
-                'Time': order.OrderTime,
+                'OrderGroup': group_name if group_name is not None else '',
+                'OrderCategory': r['Order__OrderCategory'],
+                'OrderType': r['Order__OrderType'],
+                'InvestorType': r['Order__InvestorType'],
+                'Rate': r['Order__Rate'],
+                'PANNo': r['OrderDetailPANNo__PANNo'] if has_pan else '',
+                'Name': r['OrderDetailPANNo__Name'] if has_pan else '',
+                'Client_id': r['OrderDetailPANNo_id'] if has_pan else '',
+                'client_Name': r['OrderDetailPANNo__Name'] if has_pan else '',
+                'AllotedQty': alloted,
+                'Alloted_qty': alloted,
+                'DematNumber': r['DematNumber'] or '',
+                'Demate_number': r['DematNumber'] or '',
+                'ApplicationNumber': r['ApplicationNumber'] or '',
+                'Application_Number': r['ApplicationNumber'] or '',
+                'Remark': format_remark(r['Order__remark']) or "-",
+                'Date': r['Order__OrderDate'],
+                'Time': r['Order__OrderTime'],
+                'is_squared_off': r['id'] in squared_off_ids,
             })
 
     else:
         paginator = Paginator([], 1)
         page_obj = paginator.get_page(1)
     
-    df = pd.DataFrame.from_records(Data)
+    # plain dicts read as attributes (row.Rate); a pandas DataFrame + iterrows() here cost ~30 s at 46,000 rows
+    detail_rows = [_AttrRow(d) for d in Data]
+
+    if chunk_total and request.GET.get('row_index') == '1':
+        # The rows a paste goes into, past the rows the page has drawn: id, the name of the PAN field (it carries the
+        # row's current values, the save reads them) and the five values of the editable columns.
+        def _qty_text(row):
+            if row.AllotedQty != '':
+                return str(int(row.AllotedQty) if row.AllotedQty.is_integer() else row.AllotedQty)
+            return '0' if row.get('is_squared_off', False) else ''
+        return JsonResponse({
+            'status': 'success', 'total': chunk_total, 'offset': chunk_offset,
+            'editable_pan': bool(Ordtyp == 'BUY' or request.user.is_authenticated),
+            'editable_qty': bool(request.user.is_authenticated),
+            # 'd': what the table shows left of the PAN box, for the invalid PAN pop-up
+            'rows': [{'id': r.id, 'd': [r.sr_no, r.OrderGroup, r.OrderCategory, r.InvestorType or '', r.Rate],
+                      'n': f"PAN_{r.id}_{r.Rate}_{r.Client_id}_{r.Alloted_qty}_{r.Demate_number}_{r.Application_Number}_{r.client_Name}",
+                      'v': [r.PANNo, r.Name, _qty_text(r), r.DematNumber, r.ApplicationNumber],
+                      'it': str(r.InvestorType).upper().strip() if r.InvestorType else '',
+                      'sh': bool(r.InvestorType and str(r.InvestorType).upper().strip() in SHAREHOLDER_INVESTOR_TYPES
+                                 and 'shareholder' in str(r.Remark).lower())} for r in detail_rows],
+        })
     
     # html_table = "<table>\n"
     html_table = "<thead><tr style='text-align: center;'>"
-    html_table += "<th data-sort='number'><input type='checkbox' id='select_all_rows' onclick='toggleAllRows(this)'> Sr No.</th>"
+    html_table += "<th data-sort='number'><input type='checkbox' id='select_all_rows' onclick='event.stopPropagation(); toggleAllRows(this);'> Sr No.</th>"
     html_table += "<th data-sort='string'>Group</th>"
     html_table += "<th data-sort='string'>Order Category</th>"
     if IPOName.IPOType == "MAINBOARD":
         html_table += "<th data-sort='string'>Investor Type</th>"
     html_table += "<th data-sort='number'>Rate</th>"
-    html_table += "<th data-sort='input'>PAN No<span style='color: red;'>*</span></th>"
+    html_table += "<th data-sort='input' style='width:120px;'>PAN No<span style='color: red;'>*</span></th>"
     html_table += "<th data-sort='input'>Client Name</th>"
     html_table += "<th data-sort='input'>Alloted Qty</th>"
     html_table += "<th data-sort='input'>Demat No</th>"
@@ -5393,66 +6223,90 @@ def OrderDetailFunction(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None
     html_table += "</tr></thead>\n"
     
     html_table += "<tbody style='text-align: center;white-space: nowrap;'>"
-    if df.empty:
+    rows_html_start = len(html_table)
+    if not detail_rows:
         column_count = 11 if IPOName.IPOType == "MAINBOARD" else 10
         html_table += f"<tr class='odd'><td colspan='{column_count}' valign='top' class='dataTables_empty'>No data available</td></tr>"
     else:
-        for i, row in df.iterrows():
+        # Ultra-light, soft subtle pastel tints for seamless readability
+        group_palette = ['#f8fbff', '#fffcf5', '#f6fbf8', '#faf7fd', '#fdf5f7', '#f4fafb']
+        current_group_name = None
+        color_idx = 0
+        for row in detail_rows:
             datetime_str  = f"{row.Date} {row.Time}"
             datetime_obj = datetime.strptime(datetime_str , "%Y-%m-%d %H:%M:%S")
             formatted_datetime = datetime_obj.strftime("%b. %d, %Y %I:%M %p")
+            is_sq = "true" if row.get('is_squared_off', False) else "false"
+            sq_badge = " <span class='badge badge-success' style='font-size: 10px; margin-left: 4px;' title='Position squared off with opposite buy/sell'>✔ Squared Off</span>" if row.get('is_squared_off', False) else ""
+            
+            # Switch color when group changes
+            if current_group_name is not None and row.OrderGroup != current_group_name:
+                color_idx = (color_idx + 1) % len(group_palette)
+            current_group_name = row.OrderGroup
+            row_bg = group_palette[color_idx]
+            investor_type_str = str(row.InvestorType).upper().strip() if row.InvestorType else ""
+            is_shareholder_str = "true" if (investor_type_str in SHAREHOLDER_INVESTOR_TYPES and "shareholder" in str(row.Remark).lower()) else "false"
+
+            html_table += f"<tr data-squared-off='{is_sq}' data-investor-type='{investor_type_str}' data-is-shareholder='{is_shareholder_str}' style='background-color: {row_bg};'>"
             html_table += f"<td><input type='checkbox' class='row_checkbox' data-row-id='{row.id}'> {row.sr_no}</td>"
             if request.user.is_authenticated:
-                html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{row.OrderGroup}','All','All','{Ordtyp}')\" title=\"Double-click to filter by this Group\">{row.OrderGroup}</td>"
+                html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{escapejs(row.OrderGroup)}','All','All','{Ordtyp}')\" title=\"Double-click to filter by this Group\">{escape(row.OrderGroup)}</td>"
                 html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','{row.OrderCategory}','All','{Ordtyp}')\" title=\"Double-click to filter by this Group\">{row.OrderCategory}</td>"
                 if IPOName.IPOType == 'MAINBOARD':
                     html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','All','{row.InvestorType}','{Ordtyp}')\" title=\"Double-click to filter by this Group\">{row.InvestorType}</td>"
             else:
-                html_table += f"<td>{row.OrderGroup}</td>"
+                html_table += f"<td>{escape(row.OrderGroup)}</td>"
                 html_table += f"<td >{row.OrderCategory}</td>"
                 if IPOName.IPOType == 'MAINBOARD':
                     html_table += f"<td >{row.InvestorType}</td>"
             html_table += f"<td>{row.Rate}</td>"
-            if Ordtyp == 'BUY' or request.user.is_authenticated:
-                html_table += f"<td style='width:185px;'><input class='auto' type='text' style='text-transform: uppercase;  width:165px;' maxlength='10' minlength='10' name='PAN_{row.id}_{row.Rate}_{row.Client_id}_{row.Alloted_qty}_{row.Demate_number}_{row.Application_Number}_{row.client_Name}' id='PAN_{ row.id }' onclick='functiontest({row.id})' value='{row.PANNo}' onfocus='hideTooltip({ row.id })' onblur='checkPAN({ row.id })'><div id='tooltip_{ row.id }' class='Shadow1' style='display:none;'>Invalid PAN number</div></td>"
-                html_table += f"<td style='width:185px;'><input class='auto1' type='text' style='width:165px;' name='clientname_{row.id}' value='{row.Name}' id='clientname_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")' ><div id='clientname_tooltip_{row.id}' class='Shadow1' style='display:none; color:red; font-size:12px;'>Only letters, numbers, and . - & / @ _ are allowed</div></td>"
-            else:
-                html_table += f"<td style='width:185px;'><input class='auto' type='text' disabled style='text-transform: uppercase;  width:165px; cursor: not-allowed;' maxlength='10' minlength='10' name='PAN_{row.id}_{row.Rate}_{row.Client_id}_{row.Alloted_qty}_{row.Demate_number}_{row.Application_Number}_{row.client_Name}' id='PAN_{ row.id }' onclick='functiontest({row.id})' value='{row.PANNo}' onfocus='hideTooltip({ row.id })' onblur='checkPAN({ row.id })'><div id='tooltip_{ row.id }' class='Shadow1' style='display:none;'>Invalid PAN number</div></td>"
-                html_table += f"<td style='width:185px;'><input class='auto1' type='text' disabled style='width:165px; cursor: not-allowed;' name='clientname_{row.id}' value='{row.Name}' id='clientname_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")' ><div id='clientname_tooltip_{row.id}' class='Shadow1' style='display:none; color:red; font-size:12px;'>Only letters, numbers, and . - & / @ _ are allowed</div></td>"
-                
-            if request.user.is_authenticated:
-                if row.AllotedQty != '':
-                    html_table += f"<td style='width:90px;'><input type='text' onkeypress='return event.charCode >= 48 && event.charCode <= 57 || event.charCode == 46' style='width: 55px;' name='allotedqty_{row.id}' value='{int(row.AllotedQty) if row.AllotedQty.is_integer() else row.AllotedQty}'></td>"
+
+            # PAN & Client Name Column: User can always upload/fill PAN freely
+            extra_pan_class = ""
+            if not row.PANNo:
+                if row.get('is_squared_off', False):
+                    placeholder_pan = "placeholder='Enter PAN | Settled'"
+                    extra_pan_class = "settled-placeholder"
                 else:
-                    html_table += f"<td style='width:90px;'><input type='text' onkeypress='return event.charCode >= 48 && event.charCode <= 57 || event.charCode == 46' style='width: 55px;' name='allotedqty_{row.id}' value=''></td>"
+                    placeholder_pan = "placeholder='    '"
+            else:
+                placeholder_pan = ""
+            if Ordtyp == 'BUY' or request.user.is_authenticated:
+                html_table += f"<td style='width:120px;'><input class='auto {extra_pan_class}' type='text' {placeholder_pan} style='text-transform: uppercase; width:110px; text-align:center;' maxlength='10' minlength='10' name='PAN_{row.id}_{row.Rate}_{row.Client_id}_{row.Alloted_qty}_{escape(row.Demate_number)}_{escape(row.Application_Number)}_{escape(row.client_Name)}' id='PAN_{ row.id }' value='{escape(row.PANNo)}' onfocus='hideTooltip({ row.id })' onblur='checkPAN({ row.id })'><div id='tooltip_{ row.id }' class='Shadow1' style='display:none;'>Invalid PAN number</div></td>"
+                html_table += f"<td style='width:185px;'><input class='auto1' type='text' style='width:165px;' name='clientname_{row.id}' value='{escape(row.Name)}' id='clientname_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"clientname_tooltip_{row.id}\")' ><div id='clientname_tooltip_{row.id}' class='Shadow1' style='display:none; color:red; font-size:12px;'>Only letters, numbers, and . - & / @ _ are allowed</div></td>"
+            else:
+                html_table += f"<td style='width:120px;'><input class='auto {extra_pan_class}' type='text' disabled style='text-transform: uppercase; width:110px; text-align:center; cursor: not-allowed;' maxlength='10' minlength='10' name='PAN_{row.id}_{row.Rate}_{row.Client_id}_{row.Alloted_qty}_{escape(row.Demate_number)}_{escape(row.Application_Number)}_{escape(row.client_Name)}' id='PAN_{ row.id }' value='{escape(row.PANNo)}' onfocus='hideTooltip({ row.id })' onblur='checkPAN({ row.id })'><div id='tooltip_{ row.id }' class='Shadow1' style='display:none;'>Invalid PAN number</div></td>"
+                html_table += f"<td style='width:185px;'><input class='auto1' type='text' disabled style='width:165px; cursor: not-allowed;' name='clientname_{row.id}' value='{escape(row.Name)}' id='clientname_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"clientname_tooltip_{row.id}\")' ><div id='clientname_tooltip_{row.id}' class='Shadow1' style='display:none; color:red; font-size:12px;'>Only letters, numbers, and . - & / @ _ are allowed</div></td>"
+                
+            # Auto-fill Alloted Qty: if settled (is_squared_off), auto-fill to 0 if currently empty
+            if row.AllotedQty != '':
+                display_alloted_val = str(int(row.AllotedQty) if row.AllotedQty.is_integer() else row.AllotedQty)
+            elif row.get('is_squared_off', False):
+                display_alloted_val = '0'
+            else:
+                display_alloted_val = ''
+
+            if request.user.is_authenticated:
+                html_table += f"<td style='width:90px;'><input type='text' onkeypress='return event.charCode >= 48 && event.charCode <= 57 || event.charCode == 46' style='width: 55px; text-align: center;' name='allotedqty_{row.id}' value='{display_alloted_val}'></td>"
             else:
                 # UNAUTHORIZED: Show plain text only (No input tag exists to be hacked)
-                if row.AllotedQty != '':
-                    val = int(row.AllotedQty) if row.AllotedQty.is_integer() else row.AllotedQty
-                    # html_table += f"<td style='width:90px;'><input type='text' disabled style='width: 55px; cursor: not-allowed; pointer-events: none;' name='allotedqty_{row.id}' value='{val}'></td>"
-                    html_table += f""" <td style='width:90px;'>
-                        <input type='text' disabled style='width: 55px; cursor: not-allowed;' value='{val}'>
-                        <input type='hidden' name='allotedqty_{row.id}' value='{val}'>
-                    </td>"""
-                else:
-                    # val = int(row.AllotedQty) if row.AllotedQty.is_integer() else row.AllotedQty
-                    html_table += f""" <td style='width:90px;'>
-                        <input type='text' disabled style='width: 55px; cursor: not-allowed;' value=''>
-                        <input type='hidden' name='allotedqty_{row.id}' value=''>
-                    </td>"""
-                    # html_table += f"<td style='width:90px;'><input type='text' disabled style='width: 55px; cursor: not-allowed; pointer-events: none;' name='allotedqty_{row.id}' value=''></td>"
+                html_table += f""" <td style='width:90px;'>
+                    <input type='text' disabled style='width: 55px; text-align: center; cursor: not-allowed;' value='{display_alloted_val}'>
+                    <input type='hidden' name='allotedqty_{row.id}' value='{display_alloted_val}'>
+                </td>"""
             
             if Ordtyp == 'BUY' or request.user.is_authenticated:
-                html_table += f"<td style='width:185px;'><input type='text' style='width:165px;' name='DematNo_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")'  value='{row.DematNumber}'></td>"
-                html_table += f"<td style='width:185px;'><input type='text' style='width:165px;' name='Application_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")' value='{row.ApplicationNumber}'></td>"
+                html_table += f"<td style='width:185px;'><input type='text' style='width:165px;' name='DematNo_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")'  value='{escape(row.DematNumber)}'></td>"
+                html_table += f"<td style='width:185px;'><input type='text' style='width:165px;' name='Application_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")' value='{escape(row.ApplicationNumber)}'></td>"
             else:
-                html_table += f"<td style='width:185px;'><input type='text' disabled style='width:165px; cursor: not-allowed;' name='DematNo_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")'  value='{row.DematNumber}'></td>"
-                html_table += f"<td style='width:185px;'><input type='text' disabled style='width:165px; cursor: not-allowed;' name='Application_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")' value='{row.ApplicationNumber}'></td>"
+                html_table += f"<td style='width:185px;'><input type='text' disabled style='width:165px; cursor: not-allowed;' name='DematNo_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")'  value='{escape(row.DematNumber)}'></td>"
+                html_table += f"<td style='width:185px;'><input type='text' disabled style='width:165px; cursor: not-allowed;' name='Application_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")' value='{escape(row.ApplicationNumber)}'></td>"
             html_table += f"<td>{formatted_datetime}</td>"
-            safe_remark = row.Remark.replace("'", "\\'").replace('"', '&quot;') if row.Remark else ""
-            html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ str(row.Remark) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
+            safe_remark = escape(row.Remark) if row.Remark else ""
+            html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
             html_table += "</tr>\n"
         
+    rows_html_end = len(html_table)
     html_table += "</tbody>"    
     # html_table += "</table>"    
     
@@ -5466,31 +6320,134 @@ def OrderDetailFunction(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None
         is_premium_user = False
         
     recevied_pan = AppTotal - Appwithoutpan
+
+    # Second summary row. Only the quantity is saved: empty = not checked yet, 0 = not allotted
+    allot = every_application.aggregate(allotted=Count('id', filter=Q(AllotedQty__gt=0)),
+                            not_allotted=Count('id', filter=Q(AllotedQty=0)), shares=Sum('AllotedQty'))
+    allotment_summary = {'allotted': allot['allotted'], 'shares': int(allot['shares'] or 0),
+                         'not_allotted': allot['not_allotted'],
+                         'not_checked': AppTotal - allot['allotted'] - allot['not_allotted']}
     
+    # The page keeps the registrar's "why not" per PAN in the browser and counts it against these
+    not_checked_pans = list(every_application.filter(AllotedQty=None, OrderDetailPANNo__isnull=False)
+                            .order_by().values_list('OrderDetailPANNo__PANNo', flat=True))
+
     # Pre-fetch existing PANs for this IPO and OrderType to enable frontend duplicate validation
     if has_session_access:
         owner = request.session[f'link_owner_{IPOid}']
     else:
         owner = request.user if request.user.groups.filter(name='Broker').exists() else request.user.Broker_id
         
-    # Map PAN -> [list of row IDs it belongs to] for proper deduplication on frontend
-    existing_pans_data = OrderDetail.objects.filter(
-        user=owner, 
-        Order__OrderIPOName_id=IPOid, 
-        Order__OrderType=Ordtyp
-    ).exclude(OrderDetailPANNo=None).values('OrderDetailPANNo__PANNo', 'id')
-    
+    # The duplicate-PAN check of Update All asks /existing-pans for the PANs typed on screen (see
+    # order_detail_existing_pans); the page no longer carries every PAN of the IPO (2.5 MB at 30,000 PANs).
     existing_pans = {}
-    for ep in existing_pans_data:
-        p = ep['OrderDetailPANNo__PANNo'].upper().strip()
-        rid = ep['id']
-        if p not in existing_pans:
-            existing_pans[p] = []
-        existing_pans[p].append(rid)
-    if(Ordtyp == 'BUY'):
-        return render(request, 'OrderDetail.html', {'existing_pans': json.dumps(existing_pans),"recevied_pan":recevied_pan,'is_customer': is_customer,'is_premium_user': str(is_premium_user),'html_table': html_table, 'unique_rates':unique_rates, 'RateFilterValue':RateFilterValue, 'Groupfilter': Groupfilter, 'IPOTypefilter': IPOTypefilter,'group_names_list':json.dumps(group_names_list),'Panding_Pan_GroupList':json.dumps(Panding_Pan_GroupList), 'InvestorTypeFilter':InvestorTypeFilter, 'IPOName': IPOName, 'Group': Group.order_by('GroupName'), 'IPOid': IPOid, 'AppTotal':AppTotal,'Appwithoutpan':Appwithoutpan,'OrderDate': Od_Date, 'OrderTime': Od_time, 'page_obj': page_obj,'page_size':page_size })
-    else:
-        return render(request, 'OrderDetail - Sell.html', {'existing_pans': json.dumps(existing_pans),"recevied_pan":recevied_pan,'is_customer': is_customer,'is_premium_user': str(is_premium_user),'html_table': html_table, 'unique_rates':unique_rates, 'RateFilterValue':RateFilterValue, 'Groupfilter': Groupfilter, 'IPOTypefilter': IPOTypefilter, 'InvestorTypeFilter':InvestorTypeFilter,'group_names_list':json.dumps(group_names_list),'Panding_Pan_GroupList':json.dumps(Panding_Pan_GroupList), 'IPOName': IPOName, 'Group': Group.order_by('GroupName'), 'IPOid': IPOid, 'AppTotal':AppTotal,'Appwithoutpan':Appwithoutpan,'OrderDate': Od_Date, 'OrderTime': Od_time , 'page_obj': page_obj,'page_size':page_size})
+    common_context = {
+        "Ordtyp": Ordtyp,
+        # Printed straight into a <script> block (let serverExistingPans = ...). "<" is written as its
+        # JSON escape so no value can contain a literal "</script>" and end the block early.
+        "existing_pans": json.dumps(existing_pans).replace('<', '\\u003c'),
+        "recevied_pan": recevied_pan,
+        "allotment": allotment_summary,
+        "AllotmentBox": box,
+        "not_checked_pans": not_checked_pans,
+        "is_customer": is_customer,
+        "is_premium_user": str(is_premium_user),
+        "html_table": html_table,
+        "unique_rates": unique_rates,
+        "remark_options": unique_remarks,
+        "RateFilterValue": RateFilterValue,
+        "RemarkFilterValue": RemarkFilterValue,
+        "Groupfilter": Groupfilter,
+        "IPOTypefilter": IPOTypefilter,
+        "available_categories": available_categories,
+        "available_investor_types": available_investor_types,
+        "InvestorTypeFilter": InvestorTypeFilter,
+        "group_names_list": json.dumps(group_names_list),
+        "Panding_Pan_GroupList": json.dumps(Panding_Pan_GroupList),
+        "IPOName": IPOName,
+        "Group": Group.order_by("GroupName"),
+        "IPOid": IPOid,
+        "AppTotal": AppTotal,
+        "Appwithoutpan": Appwithoutpan,
+        "NetAppTotal": NetAppTotal,
+        "NetPendingPan": NetPendingPan,
+        "SquaredOffTotal": total_squared_off_for_view,
+        "OrderDate": Od_Date,
+        "OrderTime": Od_time,
+        "page_obj": page_obj,
+        "chunk_total": chunk_total,
+        "chunk_next": len(detail_rows) if chunk_total else 0,
+        "page_size": page_size,
+        "sort_col": sort_col,
+        "sort_dir": sort_dir,
+        "view_mode": view_mode,
+        "is_guest_view": bool(has_session_access),
+    }
+
+    # AJAX DYNAMIC PARTIAL RESPONSE (NO-RELOAD UPDATES):
+    is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.GET.get('ajax') == '1'
+    if is_ajax and chunk_total and (request.GET.get('chunk_offset') or '') != '':
+        return JsonResponse({'status': 'success', 'html_rows': html_table[rows_html_start:rows_html_end],
+                             'next_offset': chunk_offset + len(detail_rows), 'total': chunk_total})
+    if is_ajax:
+        # Build pagination HTML fragment
+        pag_html = '<ul class="pagination pagination-sm mb-0">'
+        if page_obj and page_obj.paginator.num_pages > 1:
+            if page_obj.number != 1:
+                pag_html += f'<li class="page-item"><a class="page-link" href="javascript:void(0)" onclick="fetchOrderData({{page: 1}})">1</a></li>'
+            if page_obj.number > 4:
+                pag_html += '<li class="page-item disabled"><span class="page-link">...</span></li>'
+            for num in page_obj.paginator.page_range:
+                if num > 1 and num < page_obj.number and num >= page_obj.number - 2:
+                    pag_html += f'<li class="page-item"><a class="page-link" href="javascript:void(0)" onclick="fetchOrderData({{page: {num}}})">{num}</a></li>'
+            pag_html += f'<li class="page-item active"><span class="page-link">{page_obj.number}</span></li>'
+            for num in page_obj.paginator.page_range:
+                if num > page_obj.number and num < page_obj.number + 3 and num < page_obj.paginator.num_pages:
+                    pag_html += f'<li class="page-item"><a class="page-link" href="javascript:void(0)" onclick="fetchOrderData({{page: {num}}})">{num}</a></li>'
+            if page_obj.number < page_obj.paginator.num_pages - 3:
+                pag_html += '<li class="page-item disabled"><span class="page-link">...</span></li>'
+            if page_obj.number != page_obj.paginator.num_pages:
+                pag_html += f'<li class="page-item"><a class="page-link" href="javascript:void(0)" onclick="fetchOrderData({{page: {page_obj.paginator.num_pages}}})">{page_obj.paginator.num_pages}</a></li>'
+        pag_html += '</ul>'
+
+        start_idx = page_obj.start_index() if page_obj else 0
+        end_idx = page_obj.end_index() if page_obj else 0
+        total_count = page_obj.paginator.count if page_obj else 0
+        row_info_text = f"Showing {start_idx} to {end_idx} of {total_count} Rows"
+
+        return JsonResponse({
+            'status': 'success',
+            'html_table': html_table,
+            'pagination_html': pag_html,
+            'row_info': row_info_text,
+            'AppTotal': AppTotal,
+            'recevied_pan': recevied_pan,
+            'allotment': allotment_summary,
+            'not_checked_pans': not_checked_pans,
+            'Appwithoutpan': Appwithoutpan,
+            'NetAppTotal': NetAppTotal,
+            'NetPendingPan': NetPendingPan,
+            'SquaredOffTotal': total_squared_off_for_view,
+            'view_mode': view_mode,
+            'page': page_obj.number if page_obj else 1,
+            'page_size': page_size,
+            'sort_col': sort_col,
+            'sort_dir': sort_dir,
+            'unique_rates': list(unique_rates),
+            'RemarkFilterValue': RemarkFilterValue,
+            'chunk_total': chunk_total,
+            'chunk_next': len(detail_rows) if chunk_total else 0,
+        })
+
+    # UNIFIED TEMPLATE RENDER:
+    common_context['pan_lookalikes'] = HOMOGLYPH_MAP
+    return render(request, "OrderDetailsUnified.html", common_context)
+
+    # PREVIOUS SEPARATE TEMPLATES (COMMENTED OUT FOR ROLLBACK REFERENCE):
+    # if(Ordtyp == 'BUY'):
+    #     return render(request, "OrderDetail.html", common_context)
+    # else:
+    #     return render(request, "OrderDetail - Sell.html", common_context)
     
 #groupwise to move order page fun 
 @allowed_users(allowed_roles=['Broker', 'Customer'])
@@ -5510,13 +6467,32 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
             user=userid, OrderIPOName_id=IPOid, OrderGroup_id=request.user.Group_id)
     IPO = CurrentIpoName.objects.get(id=IPOid, user=userid)
 
-    Group = GroupDetail.objects.filter(user=userid)
+    Group, available_categories, available_investor_types = get_dynamic_filter_options(
+        products, userid, Groupfilter, OrderCategoryFilter, InvestorTypeFilter
+    )
+
     if is_valid_queryparam(Groupfilter) and Groupfilter != 'All':
         products = products.filter(OrderGroup__GroupName=Groupfilter)
     if is_valid_queryparam(OrderCategoryFilter) and OrderCategoryFilter != 'All':
-        products = products.filter(OrderCategory=OrderCategoryFilter)
+        if OrderCategoryFilter == 'Subject To':
+            products = products.filter(Q(OrderCategory='Subject To') | Q(OrderCategory='SubjectTo'))
+        else:
+            products = products.filter(OrderCategory=OrderCategoryFilter)
     if is_valid_queryparam(InvestorTypeFilter) and InvestorTypeFilter != 'All':
-        products = products.filter(InvestorType=InvestorTypeFilter)
+        products = products.filter(InvestorType__iexact=InvestorTypeFilter)
+
+    req_data = request.POST if request.method == "POST" else request.GET
+    RateFilterValue = req_data.get('RateFilterValue', 'All')
+
+    if RateFilterValue != 'All':
+        try:
+            rate_val = float(RateFilterValue)
+            products = products.filter(Rate=rate_val)
+        except (ValueError, TypeError):
+            pass
+
+    unique_rates = list(products.values_list('Rate', flat=True).distinct().order_by('Rate'))
+    unique_rates = [rate for rate in unique_rates if rate is not None]
     
     InvestorTypeFilter=InvestorTypeFilter
     Groupfilter = Groupfilter
@@ -5531,11 +6507,8 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
     if OrderCategoryFilter == '' or OrderCategoryFilter == None:
         OrderCategoryFilter = 'All'
     
-    req_data = request.POST if request.method == "POST" else request.GET
     SearchQuery = req_data.get('SearchQuery', '').strip()
     if SearchQuery:
-        from django.db.models import Q, CharField
-        from django.db.models.functions import Cast
         search_date = SearchQuery
         try:
             date_part = SearchQuery.split('|')[0].strip()
@@ -5609,14 +6582,7 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
                     if cat == key_category and inv == investortype and ot == ordertype:
                         # Apply your "Subject To" premium logic here
                         if cat == "Subject To" and method == "Premium":
-                            if investortype == "RETAIL":
-                                lot_size = IPO.LotSizeRetail
-                            elif investortype == "SHNI":
-                                lot_size = IPO.LotSizeSHNI
-                            elif investortype == "BHNI":
-                                lot_size = IPO.LotSizeBHNI
-                            else:
-                                lot_size = 1
+                            lot_size = get_ipo_lot_size(IPO, investortype)
                             total_amount += (lot_size * v["amount"])
                             
                         elif investortype == "OPTIONS" and ordercategory in ["CALL", "PUT"]:
@@ -5656,8 +6622,15 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
 
                 # Save into dicts
                 dict_count[f"{dict_key_prefix}Count"] = total_count
-                dict_avg[f"{dict_key_prefix}Avg"] = (total_amount / total_count) if total_count else 0
+                avg_app = (total_amount / total_count) if total_count else 0
+                dict_avg[f"{dict_key_prefix}Avg"] = avg_app
                 dict_amount[f"{dict_key_prefix}Amount"] = total_amount
+
+                if ordercategory in ["Subject To", "SubjectTo"]:
+                    lot_size = get_ipo_lot_size(IPO, investortype)
+                    dict_avg[f"{dict_key_prefix}AvgApp"] = avg_app
+                    dict_avg[f"{dict_key_prefix}AvgPrem"] = (avg_app / lot_size) if (total_count and lot_size) else 0
+
     net_count = {}
     net_avg = {}
     net_amount = {}
@@ -5695,6 +6668,13 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
             net_count[f"{key_prefix}Count"] = net_c
             net_avg[f"{key_prefix}Avg"] = round(net_a, 2)
             net_amount[f"{key_prefix}Amount"] = round(net_amt, 2)
+
+            if ordercategory in ["Subject To", "SubjectTo"]:
+                lot_size = get_ipo_lot_size(IPO, investortype)
+                net_avg[f"{key_prefix}AvgApp"] = round(net_a, 2)
+                net_avg[f"{key_prefix}AvgPrem"] = round((net_a / lot_size), 2) if lot_size else 0
+
+    compute_status_category_totals(dict_count, dict_avg, dict_amount, net_count, net_avg, net_amount, IPO)
             
     PremiumBuyfilter = products.filter(OrderType="BUY",OrderCategory="Premium")
     PremiumBuyCount11 = PremiumBuyfilter.aggregate(Sum('Quantity'))
@@ -5821,13 +6801,32 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
     IPOName = CurrentIpoName.objects.get(id=IPOid, user=userid)
     products = products.order_by('-OrderDate','-OrderTime')
     products = products.select_related("OrderGroup")
+
+    sort_mapping = {
+        1: 'OrderGroup__GroupName',
+        2: 'OrderType',
+        3: 'OrderCategory',
+        4: 'Method',
+    }
+    col_offset = 0
+    if IPOName.IPOType == "MAINBOARD":
+        sort_mapping[5] = 'InvestorType'
+        col_offset = 1
+
+    sort_mapping[5 + col_offset] = 'Quantity'
+    sort_mapping[6 + col_offset] = 'Rate'
+    sort_mapping[7 + col_offset] = ('OrderDate', 'OrderTime')
+    sort_mapping[10 + col_offset] = 'remark'
+
+    products, sort_col, sort_dir = apply_global_sorting(products, request, sort_mapping)
+
     if page_size == 'All':
         all_rows = True
         paginator = Paginator(products,max(len(products), 1))
         page_number = request.GET.get('page','1')
         page_obj = paginator.get_page(page_number)
     else:
-        paginator = Paginator(products, page_size)
+        paginator = Paginator(products, _rows_per_page(page_size))
         page_number = request.GET.get('page','1')
         page_obj = paginator.get_page(page_number)
     if products is not None and products.exists():
@@ -5853,7 +6852,7 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
     df = pd.DataFrame.from_records(Data)
     html_table = "<table >\n"
     html_table = "<thead><tr class='text-center text-nowrap'>"
-    html_table += "<th><input type='checkbox' id='select-all-orders' style='cursor:pointer;'> Sr No.</th>"
+    html_table += "<th><input type='checkbox' id='select-all-orders' style='cursor:pointer;' onclick='event.stopPropagation()'> Sr No.</th>"
     html_table += "<th>Group Name</th>"
     html_table += "<th>Order Type</th>"
     html_table += "<th>Order Category</th>"
@@ -5862,7 +6861,9 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
         html_table += "<th>InvestorType</th>"
     html_table += "<th> Qty</th>"
     html_table += "<th>Rate</th>"
-    html_table += "<th>Date and Time</th>"
+    html_table += "<th class='skip-export'>Date and Time</th>"
+    html_table += "<th class='export-only'>Date</th>"
+    html_table += "<th class='export-only'>Time</th>"
     html_table += "<th class='remark-col'>Remark</th>"
     html_table += "<th class='skip-export'>Action &nbsp;</th>"
     html_table += "</tr></thead>\n"
@@ -5877,7 +6878,7 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
         
         html_table += "<tr style='text-align: center;'>"
         html_table += f"<td><input type='checkbox' class='order-checkbox' value='{row.id}' style='cursor:pointer;'> {row.sr_no}</td>"
-        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{row.OrderGroup}','All','All')\" title=\"Double-click to filter by this group\">{row.OrderGroup}</td>"
+        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{escapejs(row.OrderGroup)}','All','All')\" title=\"Double-click to filter by this group\">{escape(row.OrderGroup)}</td>"
         html_table += f"<td>{row.OrderType}</td>"
         html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','{row.OrderCategory}','All')\" title=\"Double-click to filter by this Order Category\">{row.OrderCategory}</td>"
         if row.OrderCategory != 'Premium':
@@ -5889,13 +6890,15 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
         if IPOName.IPOType == "MAINBOARD":
             html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','All','{row.InvestorType}')\" title=\"Double-click to filter by this Investor Type\">{row.InvestorType}</td>"
         if row.OrderCategory != 'Premium' and row.InvestorType != 'OPTIONS':
-            html_table += f"<td><a href='/{IPOid}/OrderDetail/{row.OrderType}/{row.OrderGroup}/{ row.OrderCategory }/{row.InvestorType}/{ row.Date.strftime('%Y%m%d') }/{row.Time.strftime('%H%M%S')}{row.id}' style='color:blue; text-decoration: underline; '> {row.Quantity} </a></td>"
+            html_table += f"<td><a href='/{IPOid}/OrderDetail/{row.OrderType}/{escape(row.OrderGroup)}/{ row.OrderCategory }/{row.InvestorType}/{ row.Date.strftime('%Y%m%d') }/{row.Time.strftime('%H%M%S')}{row.id}' style='color:blue; text-decoration: underline; '> {row.Quantity} </a></td>"
         else:
             html_table += f"<td>{row.Quantity }</td>"
-        html_table += f"<td>{row.Rate}</td>"
+        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{escapejs(Groupfilter)}','{escapejs(OrderCategoryFilter)}','{escapejs(InvestorTypeFilter)}','{row.Rate}')\" title=\"Double-click to filter by this Rate\">{row.Rate}</td>"
         html_table += f"<td class='skip-export'>{formatted_datetime}</td>"
-        safe_remark = str(row.Remark).replace("'", "\\'").replace('"', '&quot;') if (row.Remark and str(row.Remark).lower() not in ("nan", "none")) else ""
-        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ str(row.Remark) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
+        html_table += f"<td class='export-only'>{export_date}</td>"
+        html_table += f"<td class='export-only'>{export_time}</td>"
+        safe_remark = escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ("nan", "none")) else ""
+        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
         if IPOName.IPOType == "MAINBOARD":
             url = f'/{IPOid}/EditOrder/{ row.id }/{Groupfilter}/{OrderCategoryFilter}/{InvestorTypeFilter}?page={page_number}'
         else:
@@ -5907,8 +6910,8 @@ def filterfromstatus(request, IPOid, Groupfilter, OrderCategoryFilter, InvestorT
         html_table += "</tr>\n"
     html_table += "</tbody></table>"
     
-    # return render(request, 'Order.html', {'Group': Group.order_by('GroupName'), 'html_table': html_table, 'IPOid': IPOid, 'IPOName': IPO, 'Groupfilter': Groupfilter,'PremiumSellAmount':PremiumSellAmount,'PremiumNetAmount':PremiumNetAmount,'PremiumBuyAmount':PremiumBuyAmount,'net_count':net_count,'net_avg':net_avg,'net_amount':net_amount  ,'OrderCategoryFilter': OrderCategoryFilter,'InvestorTypeFilter': InvestorTypeFilter, 'dict_count': dict_count, 'dict_avg': dict_avg, 'dict_amount':dict_amount, 'PremiumBuyCount':PremiumBuyCount,'PremiumSellCount':PremiumSellCount,'PremiumNetCount':PremiumNetCount,'PremiumNetAvg':PremiumNetAvg,'PremiumNetAvg':"{:.2f}".format(PremiumNetAvg),'PremiumNetCount':"{:.2f}".format(PremiumNetCount), 'PremiumSellAvg':"{:.2f}".format(PremiumSellAvg),'PremiumBuyAvg':"{:.2f}".format(PremiumBuyAvg),'page_obj': page_obj,'Order_page_size':page_size})
-    return render(request, 'Order.html', {'Group': Group.order_by('GroupName'), 'html_table': html_table, 'IPOid': IPOid, 'IPOName': IPO, 'Groupfilter': Groupfilter, 'OrderCategoryFilter': OrderCategoryFilter,'category_totals': category_totals,'strike_prices': strike_prices,'grand_total': grand_total, 'InvestorTypeFilter': InvestorTypeFilter,'PremiumBuyAmount':PremiumBuyAmount,'PremiumNetAmount':PremiumNetAmount,'PremiumSellAmount':PremiumSellAmount ,'dict_count': dict_count, 'net_count':net_count ,'net_avg':net_avg ,'net_amount':net_amount ,'dict_amount':dict_amount,'dict_avg': dict_avg,'PremiumNetCount':PremiumNetCount,'PremiumNetCount':"{:.2f}".format(PremiumNetCount),'PremiumNetAvg':PremiumNetAvg,'PremiumNetAvg':"{:.2f}".format(PremiumNetAvg), 'PremiumBuyCount':PremiumBuyCount,'PremiumSellCount':PremiumSellCount,'PremiumSellAvg':"{:.2f}".format(PremiumSellAvg),'PremiumBuyAvg':"{:.2f}".format(PremiumBuyAvg),'page_obj': page_obj,'Order_page_size':page_size, 'SearchQuery': SearchQuery})
+    # return render(request, 'Order.html', {'Group': Group.order_by('GroupName'), 'html_table': html_table, 'IPOid': IPOid, 'IPOName': IPO, 'Groupfilter': Groupfilter,'PremiumSellAmount':PremiumSellAmount,'PremiumNetAmount':PremiumNetAmount,'PremiumBuyAmount':PremiumBuyAmount,'net_count':net_count,'net_avg':net_avg,'net_amount':net_amount  ,'OrderCategoryFilter': OrderCategoryFilter,'InvestorTypeFilter': InvestorTypeFilter, 'RateFilterValue': RateFilterValue, 'unique_rates': unique_rates, 'dict_count': dict_count, 'dict_avg': dict_avg, 'dict_amount':dict_amount, 'PremiumBuyCount':PremiumBuyCount,'PremiumSellCount':PremiumSellCount,'PremiumNetCount':PremiumNetCount,'PremiumNetAvg':PremiumNetAvg,'PremiumNetAvg':"{:.2f}".format(PremiumNetAvg),'PremiumNetCount':"{:.2f}".format(PremiumNetCount), 'PremiumSellAvg':"{:.2f}".format(PremiumSellAvg),'PremiumBuyAvg':"{:.2f}".format(PremiumBuyAvg),'page_obj': page_obj,'Order_page_size':page_size})
+    return render(request, 'Order.html', {'Group': Group.order_by('GroupName'), 'available_categories': available_categories, 'available_investor_types': available_investor_types, 'html_table': html_table, 'IPOid': IPOid, 'IPOName': IPO, 'Groupfilter': Groupfilter, 'OrderCategoryFilter': OrderCategoryFilter,'category_totals': category_totals,'strike_prices': strike_prices,'grand_total': grand_total, 'InvestorTypeFilter': InvestorTypeFilter, 'RateFilterValue': RateFilterValue, 'unique_rates': unique_rates,'PremiumBuyAmount':PremiumBuyAmount,'PremiumNetAmount':PremiumNetAmount,'PremiumSellAmount':PremiumSellAmount ,'dict_count': dict_count, 'net_count':net_count ,'net_avg':net_avg ,'net_amount':net_amount ,'dict_amount':dict_amount,'dict_avg': dict_avg,'PremiumNetCount':PremiumNetCount,'PremiumNetCount':"{:.2f}".format(PremiumNetCount),'PremiumNetAvg':PremiumNetAvg,'PremiumNetAvg':"{:.2f}".format(PremiumNetAvg), 'PremiumBuyCount':PremiumBuyCount,'PremiumSellCount':PremiumSellCount,'PremiumSellAvg':"{:.2f}".format(PremiumSellAvg),'PremiumBuyAvg':"{:.2f}".format(PremiumBuyAvg),'page_obj': page_obj,'Order_page_size':page_size, 'SearchQuery': SearchQuery, 'sort_col': sort_col, 'sort_dir': sort_dir})
 
 @allowed_users(allowed_roles=['Broker'])
 def filterfromstatusforsubjectto(request, IPOid, Groupfilter):
@@ -5928,7 +6931,7 @@ def filterfromstatusforsubjectto(request, IPOid, Groupfilter):
     if is_valid_queryparam(IPOTypefilter) and IPOTypefilter != 'All':
         entry = entry.filter(IPOType=IPOTypefilter)
     IPOTypefilterList = {'Kostak', 'Subject To'}
-    return render(request, 'OrderDetail.html', {'entry': entry, 'Groupfilter': Groupfilter, 'IPOTypefilter': IPOTypefilter, 'IPOTypefilter': IPOTypefilterList, 'IPOName': IPOName, 'Group': Group.order_by('GroupName'), 'IPOid': IPOid})
+    return render(request, 'OrderDetailsUnified.html', {'pan_lookalikes': HOMOGLYPH_MAP, 'Ordtyp': 'BUY', 'entry': entry, 'Groupfilter': Groupfilter, 'IPOTypefilter': IPOTypefilter, 'IPOTypefilterList': IPOTypefilterList, 'IPOName': IPOName, 'Group': Group.order_by('GroupName'), 'IPOid': IPOid})
 
 def UpdateOrderAmount(IPOid, user):
     entry = OrderDetail.objects.filter(
@@ -5976,8 +6979,13 @@ def UpdateOrderAmount(IPOid, user):
                                  (float(IPOName.IPOPrice) + float(i.Rate))) * int(i.Quantity)))
             i.save()
 
-@csrf_exempt
 def update_telly_status(request):
+    # This view had no login check and was @csrf_exempt: a POST without a session was parsed and answered
+    # 200, and any web page could make a logged-in broker's browser tick / untick Tally for a whole IPO.
+    # Both gaps are closed: the decorator is gone (the Status and Positions pages already send the
+    # X-CSRFToken header) and a visitor without a session gets a 401.
+    if not request.user.is_authenticated:
+        return JsonResponse({'status': 'error', 'message': 'Login required.'}, status=401)
     if request.method == 'POST':
         try:
             data = json.loads(request.body)
@@ -5994,7 +7002,6 @@ def update_telly_status(request):
                             update_kwargs['tally_timestamp'] = timezone.now()
                         Order_entry.update(**update_kwargs)
                         
-                        from django.db.models import Max
                         latest_tally_time = Order_entry.aggregate(Max('tally_timestamp'))['tally_timestamp__max']
                         ts_str = ""
                         if latest_tally_time:
@@ -6015,7 +7022,6 @@ def update_telly_status(request):
                             update_kwargs['tally_timestamp'] = timezone.now()
                         Order_entry.update(**update_kwargs)
                         
-                        from django.db.models import Max
                         latest_tally_time = Order_entry.aggregate(Max('tally_timestamp'))['tally_timestamp__max']
                         ts_str = ""
                         if latest_tally_time:
@@ -6041,6 +7047,14 @@ def update_telly_status(request):
                 return JsonResponse({'success': False, 'error': str(e)})
         
     return JsonResponse({'success': False, 'error': 'Invalid request'})
+    
+def format_avg_rate(val):
+    if val is None or float(val or 0) == 0:
+        return ""
+    s = f"{float(val):.4f}"
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return s
 
 #groupwise billing fun
 @allowed_users(allowed_roles=['Broker'])
@@ -6051,11 +7065,13 @@ def Status(request, IPOid):
         SearchQuery = request.GET.get('SearchQuery', '').strip()
         
     IPOName = CurrentIpoName.objects.get(id=IPOid, user=request.user)
+    ipo_price = float(IPOName.IPOPrice or 0)
+    ipo_pre_open = float(IPOName.PreOpenPrice or 0)
     orderdetail = OrderDetail.objects.filter(
         user=request.user, Order__OrderIPOName_id=IPOid)
     order = Order.objects.filter(
         user=request.user, OrderIPOName_id=IPOid)
-    Group = GroupDetail.objects.filter(user=request.user)
+    Group = GroupDetail.objects.filter(user=request.user).order_by('GroupName')
 
     page_obj = None
     try:
@@ -6392,6 +7408,22 @@ def Status(request, IPOid):
             'noofapp':noofapp,'TotalAllotedKostak':TotalAllotedKostak,'grpname':grpname,'BuyKostakApp':BuyKostakApp,'BuyKostakAllotedApp':BuyKostakAllotedApp,'BuyKostakAllotedShare':BuyKostakAllotedShare,'SellKostakApp':SellKostakApp,'SellKostakAllotedApp':SellKostakAllotedApp,'SellKostakAllotedShare':SellKostakAllotedShare,'BuyKostakAmount':BuyKostakAmount,'SellKostakAmount':SellKostakAmount,'noofappsubjectto':noofappsubjectto,'TotalAllotedSubjectTo':TotalAllotedSubjectTo,'BuySubjectToApp':BuySubjectToApp,'BuySubjectToAllotedApp':BuySubjectToAllotedApp,'BuySubjectToAllotedShare':BuySubjectToAllotedShare,'SellSubjectToApp':SellSubjectToApp,'SellSubjectToAllotedApp':SellSubjectToAllotedApp,'SellSubjectToAllotedShare':SellSubjectToAllotedShare,'BuySubjectToAmount':BuySubjectToAmount,'SellSubjectToAmount':SellSubjectToAmount,'TotalKostak':TotalKostak,'TotalSubjectTo':TotalSubjectTo,'TtotalQtypremium':TtotalQtypremium,'BuyPremiumApp':BuyPremiumApp,'SellPremiumApp':SellPremiumApp,'BuyPremiumAmount':BuyPremiumAmount,'SellPremiumAmount':SellPremiumAmount,'TtotalAmountpremium':TtotalAmountpremium,'TotalKostakAllotedShare':TotalKostakAllotedShare,'TotalSubjectToAllotedShare':TotalSubjectToAllotedShare,'TotalShare':TotalShare,'TotalAmount':TotalAmount
         }   
         df = pd.DataFrame.from_records(Data)
+        
+        sort_mapping = {
+            1: 'grpname',
+            2: 'noofapp',
+            3: 'TotalAllotedKostak',
+            4: 'TotalKostak',
+            5: 'noofappsubjectto',
+            6: 'TotalAllotedSubjectTo',
+            7: 'TotalSubjectTo',
+            8: 'TtotalQtypremium',
+            9: 'TtotalAmountpremium',
+            10: 'TotalShare',
+            11: 'TotalAmount'
+        }
+        df, sort_col, sort_dir = apply_global_sorting(df, request, sort_mapping)
+        
         html_table = "<table id='example' class='table table-bordered table-hover table-striped'style=\"max-width: 97vw;\">\n"
         html_table += "<thead><tr >"
         html_table += "<th rowspan='2' scope='col' class='tableline'>Tally &nbsp;</th>"
@@ -6420,9 +7452,9 @@ def Status(request, IPOid):
         html_table += "<tbody style='text-align: center;white-space: nowrap;'>"
         
         if page_size == 'All':
-            paginator = Paginator(df.index.tolist(), len(df) if len(df) > 0 else 1)
+            paginator = Paginator(list(range(len(df))), len(df) if len(df) > 0 else 1)
         else:
-            paginator = Paginator(df.index.tolist(), page_size)
+            paginator = Paginator(list(range(len(df))), _rows_per_page(page_size))
             
         page_number = request.GET.get('page')
         if request.method == 'POST' and request.POST.get('page'):
@@ -6441,11 +7473,11 @@ def Status(request, IPOid):
                 prefix = "" if is_tallied else "Last: "
                 content_html = f"{prefix}{date_part}<br>{time_part}"
             time_html = f"<div class='tally-time-div' style='font-size: 10px; font-weight: bold; color: #555; margin-top: 4px; line-height: 1.2;'>{content_html}</div>"
-            html_table += f"<th style='text-align: center; vertical-align: e; min-width: 80px;'><div style='display: flex; flex-direction: column; align-items: center; justify-content: center;'><input type='checkbox' name='selectGroup' value='{row.grpname}' class='group-checkbox' {checked_attr} onchange='updateTellyStatus(this)'>{time_html}</div></th>"
-            html_table += f"<th><a href='/{IPOid}/Order/{row.grpname}/All/All' style='color:blue; text-decoration: underline;'>{row.grpname}</a></th>"
+            html_table += f"<th style='text-align: center; vertical-align: e; min-width: 80px;'><div style='display: flex; flex-direction: column; align-items: center; justify-content: center;'><input type='checkbox' name='selectGroup' value='{escape(row.grpname)}' class='group-checkbox' {checked_attr} onchange='updateTellyStatus(this)'>{time_html}</div></th>"
+            html_table += f"<th><a href='/{IPOid}/Order/{escape(row.grpname)}/All/All' style='color:blue; text-decoration: underline;'>{escape(row.grpname)}</a></th>"
             html_table += f"<td>"
             if row.noofapp != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.grpname}/Kostak/All\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{row.BuyKostakApp}     SELL:{row.SellKostakApp}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.grpname)}/Kostak/All\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{row.BuyKostakApp}     SELL:{row.SellKostakApp}\">"
                 html_table += f"{int(row.noofapp)}</a>"
             else:
                 html_table += f"{int(row.noofapp)}"
@@ -6454,7 +7486,7 @@ def Status(request, IPOid):
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{row.BuyKostakAmount}     SELL:{row.SellKostakAmount}\">{float_format.format(row.TotalKostak)}</td>"
             html_table += f"<td>"
             if row.noofappsubjectto != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.grpname}/Subject To/All\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{row.BuySubjectToApp}     SELL:{row.SellSubjectToApp}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.grpname)}/Subject To/All\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{row.BuySubjectToApp}     SELL:{row.SellSubjectToApp}\">"
                 html_table += f"{int(row.noofappsubjectto)}</a>"
             else:
                 html_table += f"{int(row.noofappsubjectto)}"
@@ -6464,19 +7496,64 @@ def Status(request, IPOid):
             
             html_table += f"<td>"
             if row.TtotalQtypremium != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.grpname}/Premium/All\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{row.BuyPremiumApp}     SELL:{row.SellPremiumApp}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.grpname)}/Premium/All\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{row.BuyPremiumApp}     SELL:{row.SellPremiumApp}\">"
                 html_table += f"{int(row.TtotalQtypremium)}</a>"
             else:
                 html_table += f"{int(row.TtotalQtypremium)}"
             html_table += f"</td>"
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{row.BuyPremiumAmount}     SELL:{row.SellPremiumAmount}\">{float_format.format(row.TtotalAmountpremium)}</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"Kostak:{row.TotalKostakAllotedShare}    Subject To:{row.TotalSubjectToAllotedShare}     Premium:{row.TtotalQtypremium}\">{int(row.TotalShare)}</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\">{float_format.format(row.TotalAmount)}</td>"
-            html_table += "</tr>\n"          
+            k_avg_attr = ""
+            k_tooltip = f"Kostak:{row.TotalKostakAllotedShare}"
+            if row.TotalKostakAllotedShare != 0:
+                k_avg = (row.TotalKostak / row.TotalKostakAllotedShare) - (ipo_pre_open - ipo_price)
+                k_avg_str = format_avg_rate(k_avg)
+                k_avg_attr = f" data-k-avg=\"{k_avg_str}\""
+                k_tooltip = f"Kostak:{row.TotalKostakAllotedShare} @ {k_avg_str}"
+
+            st_avg_attr = ""
+            st_tooltip = f"Subject To:{row.TotalSubjectToAllotedShare}"
+            if row.TotalSubjectToAllotedShare != 0:
+                st_avg = (row.TotalSubjectTo / row.TotalSubjectToAllotedShare) - (ipo_pre_open - ipo_price)
+                st_avg_str = format_avg_rate(st_avg)
+                st_avg_attr = f" data-st-avg=\"{st_avg_str}\""
+                st_tooltip = f"Subject To:{row.TotalSubjectToAllotedShare} @ {st_avg_str}"
+
+            p_avg_attr = ""
+            p_tooltip = f"Premium:{row.TtotalQtypremium}"
+            if row.TtotalQtypremium != 0:
+                p_avg = (row.TtotalAmountpremium / row.TtotalQtypremium) - (ipo_pre_open - ipo_price)
+                p_avg_str = format_avg_rate(p_avg)
+                p_avg_attr = f" data-p-avg=\"{p_avg_str}\""
+                p_tooltip = f"Premium:{row.TtotalQtypremium} @ {p_avg_str}"
+
+            total_avg_attr = ""
+            avg_html = ""
+            if row.TotalShare != 0:
+                avg_rate = (row.TotalAmount / row.TotalShare) - (ipo_pre_open - ipo_price)
+                avg_str = format_avg_rate(avg_rate)
+                total_avg_attr = f" data-total-avg=\"{avg_str}\""
+                avg_html = f"<span class='row-avg-wrapper'> @ <span class='row-avg-disp' style='font-weight: 600;'>{avg_str}</span></span>"
+            shares_str = f"{int(row.TotalShare)}{avg_html}"
+            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" style=\"position: relative; min-width: 115px; padding-right: 28px;\" title=\"{k_tooltip}    {st_tooltip}     {p_tooltip}\">{shares_str} <button class=\"copy-shares-btn\" data-k-shares=\"{int(row.TotalKostakAllotedShare)}\" data-k-count=\"{int(row.TotalAllotedKostak)}\"{k_avg_attr} data-st-shares=\"{int(row.TotalSubjectToAllotedShare)}\" data-st-count=\"{int(row.TotalAllotedSubjectTo)}\"{st_avg_attr} data-p-shares=\"{int(row.TtotalQtypremium)}\" data-p-count=\"0\"{p_avg_attr} data-total-shares=\"{int(row.TotalShare)}\"{total_avg_attr} style=\"position: absolute; right: 5px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; color: #007bff;\" title=\"Copy Shares\"><i class=\"fa fa-copy\"></i></button></td>"
+            amount_str = float_format.format(row.TotalAmount)
+            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" style=\"position: relative; min-width: 100px; padding-right: 28px;\">{amount_str} <button class=\"copy-amount-btn\" data-k-amount=\"{float_format.format(row.TotalKostak)}\" data-st-amount=\"{float_format.format(row.TotalSubjectTo)}\" data-p-amount=\"{float_format.format(row.TtotalAmountpremium)}\" data-total-amount=\"{amount_str}\" style=\"position: absolute; right: 5px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; color: #007bff;\" title=\"Copy Amount\"><i class=\"fa fa-copy\"></i></button></td>"
+            html_table += "</tr>\n"
         html_table += "</tbody></table>"
                 
-        return render(request, 'Status.html', { 'html_table':html_table
-            , "IPOName": IPOName, "IPOid": IPOid,'page_obj': page_obj,'status_page_size':page_size, 'SearchQuery': SearchQuery})
+        return render(
+    request,
+    "Status.html",
+    {
+        "html_table": html_table,
+        "IPOName": IPOName,
+        "IPOid": IPOid,
+        "page_obj": page_obj,
+        "status_page_size": page_size,
+        "SearchQuery": SearchQuery,
+        "sort_col": sort_col,
+        "sort_dir": sort_dir,
+    },
+)
     else:
         OrderCategoryList = ['Kostak','Subject To']
         InvestorTypeList = ['RETAIL','SHNI','BHNI']
@@ -6718,6 +7795,146 @@ def Status(request, IPOid):
             for row in all_sums
         }
         
+        all_shares_distribution = (
+            orderdetail.filter(
+                ~Q(AllotedQty=None), ~Q(AllotedQty=0),
+                Order__OrderGroup__in=entry_list
+            )
+            .values(
+                "Order__OrderGroup",
+                "Order__OrderCategory",
+                "Order__InvestorType",
+                "Order__OrderType",
+                "AllotedQty"
+            )
+            .annotate(app_count=Count("id"), total_qty=Sum("AllotedQty"))
+            .order_by("Order__OrderGroup", "Order__OrderCategory", "Order__InvestorType", "Order__OrderType", "-AllotedQty")
+        )
+
+        shares_breakdown_dict = defaultdict(list)
+        for item in all_shares_distribution:
+            dist_key = (
+                item["Order__OrderGroup"],
+                item["Order__OrderCategory"],
+                item["Order__InvestorType"],
+                item["Order__OrderType"]
+            )
+            allot_qty = item["AllotedQty"]
+            qty_val = int(allot_qty) if allot_qty.is_integer() else allot_qty
+            tot_qty = item["total_qty"]
+            tot_val = int(tot_qty) if tot_qty.is_integer() else tot_qty
+            shares_breakdown_dict[dist_key].append((int(item["app_count"]), qty_val, tot_val))
+
+        # Query all orders for tooltip display (including orders without remark)
+        all_orders_data = (
+            order.filter(
+                user=request.user,
+                OrderGroup__in=entry_list
+            )
+            .values("OrderGroup", "OrderCategory", "InvestorType", "OrderType", "Quantity", "Rate", "remark", "Method")
+        )
+        group_remarks_dict = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))     # (type, remark) -> [quantity, amount]
+        for ord_item in all_orders_data:
+            rem_text = format_remark(ord_item.get("remark"))
+            rem_display = rem_text.strip() if (rem_text and rem_text.strip()) else "-"
+            rem_key = (
+                ord_item["OrderGroup"],
+                ord_item["OrderCategory"],
+                ord_item["InvestorType"]
+            )
+            ord_type = (ord_item["OrderType"] or "BUY").upper()
+            inner_key = (ord_type, rem_display)
+            totals = group_remarks_dict[rem_key][inner_key]
+            totals[0] += float(ord_item["Quantity"] or 0)
+            totals[1] += _order_rate_amount(ord_item["OrderCategory"], ord_item["Method"], ord_item["InvestorType"],
+                                            ord_item["Rate"], ord_item["Quantity"], IPOName)
+
+        def format_count_cell_attrs(grp_id, cat, inv, buy_qty, sell_qty):
+            aggregated_remarks = group_remarks_dict.get((grp_id, cat, inv), {})
+            # Separate into BUY and SELL lists
+            buy_list = []
+            sell_list = []
+            for (ord_type, remark_text), (total_qty, total_amount) in aggregated_remarks.items():
+                item = {
+                    "type": ord_type,
+                    "qty": total_qty,
+                    "amount": abs(total_amount),
+                    "remark": remark_text
+                }
+                if ord_type == "BUY":
+                    buy_list.append(item)
+                else:
+                    sell_list.append(item)
+            
+            # Sort with BUY at top, SELL at bottom
+            remarks_list = buy_list + sell_list
+
+            # Text fallback for standard title attribute
+            lines = [f"BUY:{float_format.format(buy_qty)}     SELL:{float_format.format(sell_qty)}"]
+            if remarks_list:
+                lines.append("--- Remarks ---")
+                for r in remarks_list:
+                    # This text goes into a title="..." attribute: escape the remark so a quote in it
+                    # cannot end the attribute (and start a new one such as onmouseover=...).
+                    lines.append(f"{r['type']} ({float_format.format(r['qty'])} qty): {escape(r['remark'])}")
+            title_text = " &#013;&#010;".join(lines)
+            
+            tooltip_payload = {
+                "category": cat,
+                "investor": inv,
+                "buy_qty": float_format.format(buy_qty),
+                "sell_qty": float_format.format(sell_qty),
+                "remarks": remarks_list
+            }
+            json_str = html.escape(json.dumps(tooltip_payload))
+            return f'class="count-remark-cell" data-count-info="{json_str}" title="{title_text}"'
+
+        def format_alloted_cell_attrs(grp_id, cat, inv, buy_alloted, sell_alloted, buy_sh, sell_sh):
+            prefix = "BUY-K" if cat == "Kostak" else "BUY-S"
+            sell_prefix = "SELL-K" if cat == "Kostak" else "SELL-S"
+            lines = [
+                f"{prefix}: {float_format.format(buy_alloted)}     {sell_prefix}: {float_format.format(sell_alloted)}",
+                f"BUY-Sh:{float_format.format(buy_sh)}    SELL-Sh:{float_format.format(sell_sh)}"
+            ]
+            buy_breakdown = shares_breakdown_dict.get((grp_id, cat, inv, "BUY"), [])
+            sell_breakdown = shares_breakdown_dict.get((grp_id, cat, inv, "SELL"), [])
+            if buy_breakdown:
+                lines.append("--- BUY Breakdown ---")
+                b_apps_tot = 0
+                b_sh_tot = 0
+                for item in buy_breakdown:
+                    app_cnt, q_val, tot = item[0], item[1], item[2]
+                    b_apps_tot += app_cnt
+                    b_sh_tot += tot
+                    lines.append(f"{app_cnt} app{'s' if app_cnt > 1 else ''} × {q_val} sh = {tot}")
+                lines.append(f"Total: {b_apps_tot} apps = {b_sh_tot} sh")
+            if sell_breakdown:
+                lines.append("--- SELL Breakdown ---")
+                s_apps_tot = 0
+                s_sh_tot = 0
+                for item in sell_breakdown:
+                    app_cnt, q_val, tot = item[0], item[1], item[2]
+                    s_apps_tot += app_cnt
+                    s_sh_tot += tot
+                    lines.append(f"{app_cnt} app{'s' if app_cnt > 1 else ''} × {q_val} sh = {tot}")
+                lines.append(f"Total: {s_apps_tot} apps = {s_sh_tot} sh")
+            
+            title_text = " &#013;&#010;".join(lines)
+            
+            # JSON payload for custom tooltip
+            tooltip_payload = {
+                "category": cat,
+                "investor": inv,
+                "buy_lots": float_format.format(buy_alloted),
+                "sell_lots": float_format.format(sell_alloted),
+                "buy_shares": float_format.format(buy_sh),
+                "sell_shares": float_format.format(sell_sh),
+                "buy_breakdown": [{"apps": b[0], "qty": b[1], "tot": b[2]} for b in buy_breakdown],
+                "sell_breakdown": [{"apps": s[0], "qty": s[1], "tot": s[2]} for s in sell_breakdown]
+            }
+            json_str = html.escape(json.dumps(tooltip_payload))
+            return f'class="alloted-breakdown-cell" data-allot-info="{json_str}" title="{title_text}"'
+        
         all_entries = order.filter(user=request.user, OrderGroup__in=entry_list).values("OrderGroup", "Telly", "tally_timestamp")
         
         group_entries = defaultdict(list)
@@ -6827,7 +8044,6 @@ def Status(request, IPOid):
 
             key = (GroupName.id, "Premium", "PREMIUM")
             buy = buy_dict.get(key, {})
-            print(buy)
             BuyPremiumShares = buy.get("total_quantity") or 0
             BuyPremiumAmount = buy.get("total_amount") or 0
             if BuyPremiumAmount == None:
@@ -6983,10 +8199,40 @@ def Status(request, IPOid):
         all_groups_checked = all(status[0] for status in Group_telly_status.values()) if Group_telly_status else False
         df = pd.DataFrame.from_records(Data)
         
+        sort_mapping = {
+            1: 'GrpName',
+            2: 'KostakRetailCount',
+            3: 'KostakRetailAlloted',
+            4: 'KostakRetailBilling',
+            5: 'KostakSHNICount',
+            6: 'KostakSHNIAlloted',
+            7: 'KostakSHNIBilling',
+            8: 'KostakBHNICount',
+            9: 'KostakBHNIAlloted',
+            10: 'KostakBHNIBilling',
+            11: 'SubjectToRetailCount',
+            12: 'SubjectToRetailAlloted',
+            13: 'SubjectToRetailBilling',
+            14: 'SubjectToSHNICount',
+            15: 'SubjectToSHNIAlloted',
+            16: 'SubjectToSHNIBilling',
+            17: 'SubjectToBHNICount',
+            18: 'SubjectToBHNIAlloted',
+            19: 'SubjectToBHNIBilling',
+            20: 'PremiumShares',
+            21: 'PremiumBilling',
+            22: 'CallBilling',
+            23: 'PutBilling',
+            24: 'Totalshares',
+            25: 'TotalAmount'
+        }
+        df, sort_col, sort_dir = apply_global_sorting(df, request, sort_mapping)
+
+        
         if page_size == 'All':
-            paginator = Paginator(df.index.tolist(), len(df) if len(df) > 0 else 1)
+            paginator = Paginator(list(range(len(df))), len(df) if len(df) > 0 else 1)
         else:
-            paginator = Paginator(df.index.tolist(), page_size)
+            paginator = Paginator(list(range(len(df))), _rows_per_page(page_size))
             
         page_number = request.GET.get('page')
         if request.method == 'POST' and request.POST.get('page'):
@@ -6997,7 +8243,7 @@ def Status(request, IPOid):
         html_table = "<table id=\"example\" class=\"table table-bordered table-hover table-striped\" style=\"max-width: 100vw;\" >\n"
         html_table += "<thead><tr >"
         # html_table += "<th rowspan='3' style='text-align: center;'>Tally</th>"
-        html_table += f"<th rowspan='3' scope='col' class='tableline'><input type='checkbox' id='master-tally-checkbox' {'checked' if all_groups_checked else ''} onchange='updateAllTellyStatus(this)'> Tally &nbsp;</th>"
+        html_table += f"<th rowspan='3' scope='col' class='tableline'><input type='checkbox' id='master-tally-checkbox' {'checked' if all_groups_checked else ''} onchange='updateAllTellyStatus(this)' onclick='event.stopPropagation();'> Tally &nbsp;</th>"
         html_table += "<th rowspan='3' style='text-align: center;'>Group Name</th>"
         html_table += "<td colspan='9'>Kostak &nbsp;</td>"
         html_table += "<td colspan='9'>Subject To &nbsp;</td>"
@@ -7046,7 +8292,8 @@ def Status(request, IPOid):
         
         float_format = "{:.0f}"
         html_table += "<tbody style='text-align: center;white-space: nowrap;'>"
-        for i, row in df.iterrows():
+        for idx in page_obj.object_list:
+            row = df.iloc[idx]
             html_table += "<tr style='text-align: center;'>"
             is_tallied, tally_time = Group_telly_status.get(row.GrpName, (False, ''))
             checked_attr = 'checked' if is_tallied else ''
@@ -7056,72 +8303,84 @@ def Status(request, IPOid):
                 prefix = "" if is_tallied else "Last: "
                 content_html = f"{prefix}{date_part}<br>{time_part}"
             time_html = f"<div class='tally-time-div' style='font-size: 10px; font-weight: bold; color: #555; margin-top: 4px; line-height: 1.2;'>{content_html}</div>"
-            html_table += f"<th style='text-align: center; vertical-align: middle; min-width: 80px;'><div style='display: flex; flex-direction: column; align-items: center; justify-content: center;'><input type='checkbox' name='selectGroup' value='{row.GrpName}' class='group-checkbox' {checked_attr} onchange='updateTellyStatus(this)' >{time_html}</div></th>"
-            html_table += f"<th><a href='/{IPOid}/Order/{row.GrpName}/All/All' style='color:blue; text-decoration: underline;'>{row.GrpName}</a></th>"
-            html_table += f"<td>"
+            html_table += f"<th style='text-align: center; vertical-align: middle; min-width: 80px;'><div style='display: flex; flex-direction: column; align-items: center; justify-content: center;'><input type='checkbox' name='selectGroup' value='{escape(row.GrpName)}' class='group-checkbox' {checked_attr} onchange='updateTellyStatus(this)' >{time_html}</div></th>"
+            html_table += f"<th><a href='/{IPOid}/Order/{escape(row.GrpName)}/All/All' style='color:blue; text-decoration: underline;'>{escape(row.GrpName)}</a></th>"
+            k_ret_cnt_attrs = format_count_cell_attrs(row.GrpName.id, "Kostak", "RETAIL", row.KostakRetailCountBuy, row.KostakRetailCountSell)
+            html_table += f"<td {k_ret_cnt_attrs}>"
             if row.KostakRetailCount != 0:
-                html_table += f"<a style='color:blue; text-decoration-line: underline;'   href=\"/{IPOid}/Order/{row.GrpName}/Kostak/RETAIL\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{float_format.format(row.KostakRetailCountBuy)}     SELL:{float_format.format(row.KostakRetailCountSell)}\">"
+                html_table += f"<a style='color:blue; text-decoration-line: underline;'   href=\"/{IPOid}/Order/{escape(row.GrpName)}/Kostak/RETAIL\">"
                 html_table += f"{int(row.KostakRetailCount)}</a>" 
             else:
                 html_table += f"{int(row.KostakRetailCount)}"
             html_table += "</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY-K: {float_format.format(row.KostakRetailAllotedBuy)}     SELL-K: {float_format.format(row.KostakRetailAllotedSell)}  &#013;&#010;BUY-Sh:{float_format.format(row.KostakRetailBuyShares)}    SELL-Sh:{float_format.format(row.KostakRetailSellShares)}\">{row.KostakRetailAlloted}</td>"
+            k_ret_attrs = format_alloted_cell_attrs(row.GrpName.id, "Kostak", "RETAIL", row.KostakRetailAllotedBuy, row.KostakRetailAllotedSell, row.KostakRetailBuyShares, row.KostakRetailSellShares)
+            html_table += f"<td {k_ret_attrs}>{row.KostakRetailAlloted}</td>"
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.KostakRetailBillingBuy)}     SELL: {float_format.format(row.KostakRetailBillingSell)}\">{float_format.format(row.KostakRetailBilling)}</td>"
             
-            html_table += f"<td>"
+            k_shni_cnt_attrs = format_count_cell_attrs(row.GrpName.id, "Kostak", "SHNI", row.KostakSHNICountBuy, row.KostakSHNICountSell)
+            html_table += f"<td {k_shni_cnt_attrs}>"
             if row.KostakSHNICount != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.GrpName}/Kostak/SHNI\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{float_format.format(row.KostakSHNICountBuy)}     SELL:{float_format.format(row.KostakSHNICountSell)}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.GrpName)}/Kostak/SHNI\">"
                 html_table += f"{int(row.KostakSHNICount)}</a>"  
             else:
                 html_table += f"{int(row.KostakSHNICount)}"
             html_table += "</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY-K: {float_format.format(row.KostakSHNIAllotedBuy)}     SELL-K: {float_format.format(row.KostakSHNIAllotedSell)}  &#013;&#010;BUY-Sh:{float_format.format(row.KostakSHNIBuyShares)}    SELL-Sh:{float_format.format(row.KostakSHNISellShares)}\">{row.KostakSHNIAlloted}</td>"
+            k_shni_attrs = format_alloted_cell_attrs(row.GrpName.id, "Kostak", "SHNI", row.KostakSHNIAllotedBuy, row.KostakSHNIAllotedSell, row.KostakSHNIBuyShares, row.KostakSHNISellShares)
+            html_table += f"<td {k_shni_attrs}>{row.KostakSHNIAlloted}</td>"
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.KostakSHNIBillingBuy)}     SELL: {float_format.format(row.KostakSHNIBillingSell)}\">{float_format.format(row.KostakSHNIBilling)}</td>"
             
-            html_table += f"<td>"
+            k_bhni_cnt_attrs = format_count_cell_attrs(row.GrpName.id, "Kostak", "BHNI", row.KostakBHNICountBuy, row.KostakBHNICountSell)
+            html_table += f"<td {k_bhni_cnt_attrs}>"
             if row.KostakBHNICount != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.GrpName}/Kostak/BHNI\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{float_format.format(row.KostakBHNICountBuy)}     SELL:{float_format.format(row.KostakBHNICountSell)}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.GrpName)}/Kostak/BHNI\">"
                 html_table += f"{int(row.KostakBHNICount)}</a>" 
             else:
                 html_table += f"{int(row.KostakBHNICount)}"
             html_table += "</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY-K: {float_format.format(row.KostakBHNIAllotedBuy)}     SELL-K: {float_format.format(row.KostakBHNIAllotedSell)}  &#013;&#010;BUY-Sh:{float_format.format(row.KostakBHNIBuyShares)}    SELL-Sh:{float_format.format(row.KostakBHNISellShares)}\">{row.KostakBHNIAlloted}</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.KostakBHNIBillingBuy)}     SELL: {float_format.format(row.KostakBHNIBillingBuy)}\">{float_format.format(row.KostakBHNIBilling)}</td>"
+            k_bhni_attrs = format_alloted_cell_attrs(row.GrpName.id, "Kostak", "BHNI", row.KostakBHNIAllotedBuy, row.KostakBHNIAllotedSell, row.KostakBHNIBuyShares, row.KostakBHNISellShares)
+            html_table += f"<td {k_bhni_attrs}>{row.KostakBHNIAlloted}</td>"
+            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.KostakBHNIBillingBuy)}     SELL: {float_format.format(row.KostakBHNIBillingSell)}\">{float_format.format(row.KostakBHNIBilling)}</td>"
             
-            html_table += f"<td>"
+            st_ret_cnt_attrs = format_count_cell_attrs(row.GrpName.id, "Subject To", "RETAIL", row.SubjectToRetailCountBuy, row.SubjectToRetailCountSell)
+            html_table += f"<td {st_ret_cnt_attrs}>"
             if row.SubjectToRetailCount != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.GrpName}/Subject To/RETAIL\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{float_format.format(row.SubjectToRetailCountBuy)}     SELL:{float_format.format(row.SubjectToRetailCountSell)}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.GrpName)}/Subject To/RETAIL\">"
                 html_table += f"{int(row.SubjectToRetailCount)}</a>"
             else:
                 html_table += f"{int(row.SubjectToRetailCount)}"
             html_table += "</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY-S: {float_format.format(row.SubjectToRetailAllotedBuy)}     SELL-S: {float_format.format(row.SubjectToRetailAllotedSell)}  &#013;&#010;BUY-Sh:{float_format.format(row.SubjectToRetailBuyShares)}    SELL-Sh:{float_format.format(row.SubjectToRetailSellShares)}\">{row.SubjectToRetailAlloted}</td>"
+            st_ret_attrs = format_alloted_cell_attrs(row.GrpName.id, "Subject To", "RETAIL", row.SubjectToRetailAllotedBuy, row.SubjectToRetailAllotedSell, row.SubjectToRetailBuyShares, row.SubjectToRetailSellShares)
+            html_table += f"<td {st_ret_attrs}>{row.SubjectToRetailAlloted}</td>"
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.SubjectToRetailBillingBuy)}     SELL: {float_format.format(row.SubjectToRetailBillingSell)}\">{float_format.format(row.SubjectToRetailBilling)}</td>"
             
-            html_table += f"<td>"
+            st_shni_cnt_attrs = format_count_cell_attrs(row.GrpName.id, "Subject To", "SHNI", row.SubjectToSHNICountBuy, row.SubjectToSHNICountSell)
+            html_table += f"<td {st_shni_cnt_attrs}>"
             if row.SubjectToSHNICount != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.GrpName}/Subject To/SHNI\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{float_format.format(row.SubjectToSHNICountBuy)}     SELL:{float_format.format(row.SubjectToSHNICountSell)}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.GrpName)}/Subject To/SHNI\">"
                 html_table += f"{int(row.SubjectToSHNICount)}</a>" 
             else:
                 html_table += f"{int(row.SubjectToSHNICount)}"
             html_table += "</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY-S: {float_format.format(row.SubjectToSHNIAllotedBuy)}     SELL-S: {float_format.format(row.SubjectToSHNIAllotedSell)}  &#013;&#010;BUY-Sh:{float_format.format(row.SubjectToSHNIBuyShares)}    SELL-Sh:{float_format.format(row.SubjectToSHNISellShares)}\">{float_format.format(row.SubjectToSHNIAlloted)}</td>"
+            st_shni_attrs = format_alloted_cell_attrs(row.GrpName.id, "Subject To", "SHNI", row.SubjectToSHNIAllotedBuy, row.SubjectToSHNIAllotedSell, row.SubjectToSHNIBuyShares, row.SubjectToSHNISellShares)
+            html_table += f"<td {st_shni_attrs}>{float_format.format(row.SubjectToSHNIAlloted)}</td>"
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.SubjectToSHNIBillingBuy)}     SELL: {float_format.format(row.SubjectToSHNIBillingSell)}\">{float_format.format(row.SubjectToSHNIBilling)}</td>"
            
-            html_table += f"<td>"
+            st_bhni_cnt_attrs = format_count_cell_attrs(row.GrpName.id, "Subject To", "BHNI", row.SubjectToBHNICountBuy, row.SubjectToBHNICountSell)
+            html_table += f"<td {st_bhni_cnt_attrs}>"
             if row.SubjectToBHNICount != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.GrpName}/Subject To/BHNI\"0 data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY:{float_format.format(row.SubjectToBHNICountBuy)}     SELL:{float_format.format(row.SubjectToBHNICountSell)}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.GrpName)}/Subject To/BHNI\">"
                 html_table += f"{int(row.SubjectToBHNICount)}</a>"
             else:
                 html_table += f"{int(row.SubjectToBHNICount)}"
             html_table += "</td>"
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY-S: {float_format.format(row.SubjectToBHNIAllotedBuy)}     SELL-S: {float_format.format(row.SubjectToBHNIAllotedSell)}  &#013;&#010;BUY-Sh:{float_format.format(row.SubjectToBHNIBuyShares)}    SELL-Sh:{float_format.format(row.SubjectToBHNISellShares)}\">{row.SubjectToBHNIAlloted}</td>"
+            st_bhni_attrs = format_alloted_cell_attrs(row.GrpName.id, "Subject To", "BHNI", row.SubjectToBHNIAllotedBuy, row.SubjectToBHNIAllotedSell, row.SubjectToBHNIBuyShares, row.SubjectToBHNISellShares)
+            html_table += f"<td {st_bhni_attrs}>{row.SubjectToBHNIAlloted}</td>"
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.SubjectToBHNIBillingBuy)}     SELL: {float_format.format(row.SubjectToBHNIBillingSell)}\">{float_format.format(row.SubjectToBHNIBilling)}</td>"
            
             # html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.PremiumBuyShares)}     SELL: {float_format.format(row.PremiumSellShares)}\">{int(row.PremiumShares)}</td>"
             html_table += f"<td>"
             if row.PremiumShares != 0:
-                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{row.GrpName}/Premium/PREMIUM\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.PremiumBuyShares)}     SELL: {float_format.format(row.PremiumSellShares)}\">"
+                html_table += f"<a style=\"color:blue; text-decoration-line: underline;\"   href=\"/{IPOid}/Order/{escape(row.GrpName)}/Premium/PREMIUM\" data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.PremiumBuyShares)}     SELL: {float_format.format(row.PremiumSellShares)}\">"
                 html_table += f"{int(row.PremiumShares)}</a>"
             else:
                 html_table += f"{int(row.PremiumShares)}"
@@ -7132,11 +8391,59 @@ def Status(request, IPOid):
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.CallBuyBilling)}     SELL: {float_format.format(row.CallSellBilling)}\">{float_format.format(row.CallBilling)}</td>"
             html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"BUY: {float_format.format(row.PutBuyBilling)}     SELL: {float_format.format(row.PutSellBilling)}\">{float_format.format(row.PutBilling)}</td>"
             
-            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" title=\"Kostak:{float_format.format(row.KostakShares)}     Subject To:{float_format.format(row.SubjectToShares)}     Premium:{float_format.format(row.PremiumShares)}\" >{float_format.format(row.Totalshares)}</td>"
-            html_table += f"<td>{float_format.format(row.TotalAmount)}</td>"
+            total_kostak_billing = row.KostakRetailBilling + row.KostakSHNIBilling + row.KostakBHNIBilling
+            k_avg_attr = ""
+            k_tooltip = f"Kostak:{float_format.format(row.KostakShares)}"
+            if row.KostakShares != 0:
+                k_avg = (total_kostak_billing / row.KostakShares) - (ipo_pre_open - ipo_price)
+                k_avg_str = format_avg_rate(k_avg)
+                k_avg_attr = f" data-k-avg=\"{k_avg_str}\""
+                k_tooltip = f"Kostak:{float_format.format(row.KostakShares)} @ {k_avg_str}"
+
+            total_st_billing = row.SubjectToRetailBilling + row.SubjectToSHNIBilling + row.SubjectToBHNIBilling
+            st_avg_attr = ""
+            st_tooltip = f"Subject To:{float_format.format(row.SubjectToShares)}"
+            if row.SubjectToShares != 0:
+                st_avg = (total_st_billing / row.SubjectToShares) - (ipo_pre_open - ipo_price)
+                st_avg_str = format_avg_rate(st_avg)
+                st_avg_attr = f" data-st-avg=\"{st_avg_str}\""
+                st_tooltip = f"Subject To:{float_format.format(row.SubjectToShares)} @ {st_avg_str}"
+
+            p_avg_attr = ""
+            p_tooltip = f"Premium:{float_format.format(row.PremiumShares)}"
+            if row.PremiumShares != 0:
+                p_avg = (row.PremiumBilling / row.PremiumShares) - (ipo_pre_open - ipo_price)
+                p_avg_str = format_avg_rate(p_avg)
+                p_avg_attr = f" data-p-avg=\"{p_avg_str}\""
+                p_tooltip = f"Premium:{float_format.format(row.PremiumShares)} @ {p_avg_str}"
+
+            total_avg_attr = ""
+            avg_html = ""
+            if row.Totalshares != 0:
+                avg_rate = (row.TotalAmount / row.Totalshares) - (ipo_pre_open - ipo_price)
+                avg_str = format_avg_rate(avg_rate)
+                total_avg_attr = f" data-total-avg=\"{avg_str}\""
+                avg_html = f"<span class='row-avg-wrapper'> @ <span class='row-avg-disp' style='font-weight: 600;'>{avg_str}</span></span>"
+            shares_str = f"{float_format.format(row.Totalshares)}{avg_html}"
+            html_table += f"<td data-toggle=\"tooltip\" data-placement=\"auto\" style=\"position: relative; min-width: 115px; padding-right: 28px;\" title=\"{k_tooltip}     {st_tooltip}     {p_tooltip}\" >{shares_str} <button class=\"copy-shares-btn\" data-k-shares=\"{float_format.format(row.KostakShares)}\" data-k-count=\"{int(row.KostakRetailAlloted + row.KostakSHNIAlloted + row.KostakBHNIAlloted)}\"{k_avg_attr} data-st-shares=\"{float_format.format(row.SubjectToShares)}\" data-st-count=\"{int(row.SubjectToRetailAlloted + row.SubjectToSHNIAlloted + row.SubjectToBHNIAlloted)}\"{st_avg_attr} data-p-shares=\"{float_format.format(row.PremiumShares)}\" data-p-count=\"0\"{p_avg_attr} data-total-shares=\"{float_format.format(row.Totalshares)}\"{total_avg_attr} style=\"position: absolute; right: 5px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; color: #007bff;\" title=\"Copy Shares\"><i class=\"fa fa-copy\"></i></button></td>"
+            amount_str = float_format.format(row.TotalAmount)
+            html_table += f"<td style=\"position: relative; min-width: 100px; padding-right: 28px;\">{amount_str} <button class=\"copy-amount-btn\" data-k-amount=\"{float_format.format(total_kostak_billing)}\" data-st-amount=\"{float_format.format(total_st_billing)}\" data-p-amount=\"{float_format.format(row.PremiumBilling)}\" data-total-amount=\"{amount_str}\" style=\"position: absolute; right: 5px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; color: #007bff;\" title=\"Copy Amount\"><i class=\"fa fa-copy\"></i></button></td>"
             html_table += "</tr>\n"           
         html_table += "</tbody></table>"
-        return render(request, 'Status.html', {'html_table':html_table,"IPOName": IPOName, "IPOid": IPOid,'page_obj': page_obj,'status_page_size':page_size, 'SearchQuery': SearchQuery})
+        return render(
+            request,
+            "Status.html",
+            {
+                "html_table": html_table,
+                "IPOName": IPOName,
+                "IPOid": IPOid,
+                "page_obj": page_obj,
+                "status_page_size": page_size,
+                "SearchQuery": SearchQuery,
+                "sort_col": sort_col,
+                "sort_dir": sort_dir,
+            },
+        )
 
 #group wise dashboard payment fun
 @allowed_users(allowed_roles=['Broker'])
@@ -7153,10 +8460,133 @@ def AddPayment(request):
 
 @allowed_users(allowed_roles=['Broker'])
 def GroupWiseDashboard(request):
+    SearchQuery = request.GET.get('SearchQuery', '').strip()
+    if not SearchQuery:
+        SearchQuery = request.POST.get('SearchQuery', '').strip()
+
     Group = GroupDetail.objects.filter(user=request.user).order_by('GroupName')
+    if SearchQuery:
+        Group = Group.filter(GroupName__icontains=SearchQuery)
+        
+    IPOName_list = CurrentIpoName.objects.filter(user=request.user)
+    
+    # Annotate totals to enable global sorting by computed columns (e.g. Due Amount)
+    orders_sum = Order.objects.filter(
+        OrderGroup=OuterRef('pk'), 
+        OrderIPOName__in=IPOName_list
+    ).exclude(OrderIPOName__IPOPrice=F('OrderIPOName__PreOpenPrice')).values('OrderGroup').annotate(t=Sum('Amount')).values('t')
+    
+    acc_ipo_sum = Accounting.objects.filter(
+        group=OuterRef('pk'), 
+        ipo__in=IPOName_list, 
+        is_deleted=False
+    ).values('group').annotate(
+        t=Sum(Case(When(amount_type='credit', then=F('amount')), When(amount_type='debit', then=-F('amount')), output_field=DecimalField()))
+    ).values('t')
+    
+    jv_sum = Accounting.objects.filter(
+        group=OuterRef('pk'), 
+        jv=True, 
+        is_deleted=False
+    ).values('group').annotate(
+        t=Sum(Case(When(amount_type='credit', then=F('amount')), When(amount_type='debit', then=-F('amount')), output_field=DecimalField()))
+    ).values('t')
+    
+    Group = Group.annotate(
+    total_orders=Coalesce(
+        Subquery(orders_sum),
+        Decimal("0.0"),
+        output_field=DecimalField(),
+    ),
+    total_acc_ipo=Coalesce(
+        Subquery(acc_ipo_sum),
+        Decimal("0.0"),
+        output_field=DecimalField(),
+    ),
+    total_jv=Coalesce(
+        Subquery(jv_sum),
+        Decimal("0.0"),
+        output_field=DecimalField(),
+    ),
+    new_collection=ExpressionWrapper(
+        F("total_acc_ipo") + F("total_jv"),
+        output_field=DecimalField(),
+    ),
+    due_amount=Round(
+        ExpressionWrapper(
+            F("total_orders") - F("new_collection"),
+            output_field=DecimalField(),
+        )
+    ),
+)
+    
+    sort_mapping = {
+        0: 'GroupName',
+        # Dynamic IPO columns are between GroupName and JV
+    }
+    
+    # The columns are: GroupName(0), IPO_1(1), IPO_2(2), ..., JV(n+1), Total(n+2), New Collection(n+3), Due Amount(n+4)
+    num_ipos = len(IPOName_list)
+    sort_mapping[num_ipos + 1] = 'total_jv'
+    sort_mapping[num_ipos + 2] = 'total_orders'
+    sort_mapping[num_ipos + 3] = 'new_collection'
+    sort_mapping[num_ipos + 4] = 'due_amount'
+    
+    sort_col_str = request.GET.get('sort_col') or request.POST.get('sort_col', '')
+    try:
+        sort_col_idx = int(sort_col_str)
+    except ValueError:
+        sort_col_idx = None
+        
+    # Valid IPO columns are from index 1 to num_ipos
+    if sort_col_idx is not None and 1 <= sort_col_idx <= num_ipos:
+        ipo_idx = sort_col_idx - 1
+        try:
+            ipo_obj = IPOName_list[ipo_idx]
+            ipo_orders_sum = Order.objects.filter(
+                user=request.user, 
+                OrderGroup=OuterRef('pk'), 
+                OrderIPOName=ipo_obj
+            ).values('OrderGroup').annotate(t=Sum('Amount')).values('t')
+            
+            ipo_acc_sum = Accounting.objects.filter(
+                group=OuterRef('pk'), 
+                ipo=ipo_obj, 
+                is_deleted=False
+            ).values('group').annotate(
+                t=Sum(Case(When(amount_type='credit', then=F('amount')), When(amount_type='debit', then=-F('amount')), output_field=DecimalField()))
+            ).values('t')
+            
+            Group = Group.annotate(
+                ipo_orders=Coalesce(Subquery(ipo_orders_sum), Decimal('0.0'), output_field=DecimalField()),
+                ipo_acc=Coalesce(Subquery(ipo_acc_sum), Decimal('0.0'), output_field=DecimalField()),
+                ipo_due=ExpressionWrapper(F('ipo_orders') - F('ipo_acc'), output_field=DecimalField())
+            )
+            sort_mapping[sort_col_idx] = 'ipo_due'
+        except IndexError:
+            pass
+            
+    show_zero_due_val = None
+    if 'show_zero_due' in request.GET:
+        show_zero_due_val = request.GET.get('show_zero_due')
+    elif request.method == "POST" and 'show_zero_due' in request.POST:
+        show_zero_due_val = request.POST.get('show_zero_due')
+
+    if show_zero_due_val is not None:
+        show_zero_due = (str(show_zero_due_val).strip().lower() == 'true')
+        request.session['show_zero_due'] = show_zero_due
+    else:
+        show_zero_due = request.session.get('show_zero_due', False)
+    
+    if not show_zero_due:
+        Group = Group.exclude(due_amount=0)
+
+    Group, sort_col, sort_dir = apply_global_sorting(Group, request, sort_mapping, default_sort=Lower(Trim('GroupName')), reverse_cols=[])
+
+
     IPO = CurrentIpoName.objects.filter(user=request.user)
     ipos = CurrentIpoName.objects.filter(user=request.user)
-    groups = GroupDetail.objects.filter(user=request.user).order_by('GroupName')
+    groups = GroupDetail.objects.filter(user=request.user).order_by(Lower(Trim('GroupName')))
     grpname = []
     Collectionlist = []
     IPOName = []
@@ -7173,7 +8603,7 @@ def GroupWiseDashboard(request):
 
     page_obj = None
     try:
-        page_size = request.POST.get('GWD_page_size')
+        page_size = request.GET.get('GWD_page_size') or request.POST.get('GWD_page_size')
         if page_size != '' and page_size != None:
             request.session['GWD_page_size'] = page_size
         else:
@@ -7181,21 +8611,21 @@ def GroupWiseDashboard(request):
     except:
         page_size = request.session.get('GWD_page_size', 50)
 
+    page_number = request.GET.get('page') or request.POST.get('page')
     if page_size == 'All':
         all_rows = True
         paginator = Paginator(Group, max(len(Group), 1))
-        page_number = request.GET.get('page')
         page_obj = paginator.get_page(page_number)
     else:
-        paginator = Paginator(Group, page_size)
-        page_number = request.GET.get('page')
+        paginator = Paginator(Group, _rows_per_page(page_size))
         page_obj = paginator.get_page(page_number)
         
-    
+    all_groups = GroupDetail.objects.filter(user=request.user)
+
     jv_qs = (
         Accounting.objects.filter(
             user=request.user,
-            group__in=page_obj,
+            group__in=all_groups,
             jv=True,
             is_deleted=False,
         )
@@ -7379,7 +8809,6 @@ def GroupWiseDashboard(request):
     #             due_dict[(group.id, ipo.id)] = due_amount
     #         else:
     #             due_dict[(group.id, ipo.id)] = 0
-    # print(due_dict)
 
     dfi = pd.DataFrame({'IPOAmount':IPOAmount})
     df = pd.DataFrame(nlist, columns=IPOName, index=grpname)
@@ -7392,7 +8821,7 @@ def GroupWiseDashboard(request):
     
     html_table = "<table>\n"
     html_table = "<thead><tr style='text-align: center;'>"
-    html_table += "<th class='sticky-col' >Group Name</th>"
+    html_table += "<th class='sticky-col fixed-group-col' style='text-align:center; vertical-align:middle;'>Group Name</th>"
     
     for i, ipo in enumerate(IPOName):
         
@@ -7416,12 +8845,17 @@ def GroupWiseDashboard(request):
         #     if round(due_val, 2) != 0.0:
         #         all_due_zero = False
         #         break
-        #     print(due_val)
-        html_table += "<th>"
-        html_table += f"{ipo.IPOName} "
+        html_table += "<th class='fixed-ipo-col' style='text-align:center; vertical-align:middle; white-space:nowrap;'>"
+        ipo_display = (ipo.IPOName[:12] + '...') if len(ipo.IPOName) > 15 else ipo.IPOName
+        html_table += f"<span title='{escape(ipo.IPOName)}' data-toggle='tooltip' data-placement='top'>{escape(ipo_display)}</span> "
 
-        # if all_due_zero:
-        if round(footer_due, 2) == 0.0:
+        # Check if every individual group's due rounds to 0 (all groups settled)
+        all_groups_settled = all(
+            int(round(float(due_dict.get((group.id, ipo.id), 0)))) == 0
+            for group in all_groups
+        )
+
+        if all_groups_settled:
             html_table += f'''
                 
                 <button class="btn btn-sm delete-btn" title="Delete IPO"
@@ -7441,8 +8875,15 @@ def GroupWiseDashboard(request):
     html_table += "<tbody style='text-align: center;white-space: nowrap;'>"
     float_format = "{:.0f}"
     for index, row in df.iterrows():
-        html_table += "<tr style='text-align: center;'>"
-        html_table += f"<th>{index}</th>"
+        total_value_pre = float(row['Total'])
+        jv_amount_pre = JV_lookup.get(index.id, 0)
+        group_collection_sum_pre = sum(float(accounting_dict.get((index.id, ipo.id), 0)) for ipo in IPOName)
+        new_collection_total_pre = float(group_collection_sum_pre) + float(jv_amount_pre)
+        due_amount_pre = round(total_value_pre - new_collection_total_pre, 2)
+        zero_due_class = "zero-due-row" if due_amount_pre == 0.0 else ""
+        
+        html_table += f"<tr class='{zero_due_class}' style='text-align: center;'>"
+        html_table += f"<th class='fixed-group-col' style='text-align:center; vertical-align:middle;' title='{escape(str(index))} - click to highlight'>{escape(str(index))}</th>"
         group_collection_sum = 0
         for ipo in IPOName:
             accounting_amount = accounting_dict.get((index.id, ipo.id), 0)
@@ -7454,8 +8895,24 @@ def GroupWiseDashboard(request):
                 
                 accounting_amount1 = accounting_dict.get((index.id, ipo.id), 0)
                 due_amount = round(float(cell) - float(accounting_amount1), 2)
+                rounded_due = int(round(due_amount))
+                if rounded_due == 0:
+                    rounded_due = 0
+                due_status = "due-positive" if rounded_due > 0 else ("due-negative" if rounded_due < 0 else "due-zero")
                 
-                html_table += f'<td title= "Double Click To pay" class="amount-cell" data-ipo-id="{ipo.id}" data-ipo-name="{col_name}" data-group-id="{index.id}" data-group-name="{index}" data-exact-due="{due_amount}">Total: {float_format.format(cell)}<br>Collection: {float_format.format(accounting_amount1)} <br> Due: {float_format.format(due_amount)}</td>'
+                is_closed_ipo = "true" if ipo.IPOPrice == ipo.PreOpenPrice else "false"
+                due_span = (
+                    f'<span class="cell-due cell-due-disabled due-zero" data-due="{rounded_due}" title="There is no outstanding amount">Due: {float_format.format(rounded_due)}</span>'
+                    if ipo.IPOPrice == ipo.PreOpenPrice
+                    else f'<span class="cell-due {due_status}" data-due="{rounded_due}" title="Double click to Pay Due">Due: {float_format.format(rounded_due)}</span>'
+                )
+                html_table += (
+                    f'<td class="amount-cell fixed-ipo-col" data-sort="{rounded_due}" data-order="{rounded_due}" sorttable_customkey="{rounded_due}" data-ipo-id="{ipo.id}" data-ipo-name="{escape(col_name)}" data-group-id="{index.id}" data-group-name="{escape(str(index))}" data-exact-due="{due_amount}" data-is-closed="{is_closed_ipo}" style="text-align:center; vertical-align:middle;">'
+                    f'<span class="cell-total" title="Double click to view Client Wise Billing">Total: {float_format.format(cell)}</span><br>'
+                    f'<span class="cell-collection" title="Double click to view Accounting entries">Collection: {float_format.format(accounting_amount1)}</span><br>'
+                    f'{due_span}'
+                    f'</td>'
+                )
             elif col_name == 'Collection':
                 # Retained for calculations, but no longer rendered in the dashboard.
                 continue
@@ -7465,9 +8922,9 @@ def GroupWiseDashboard(request):
                 flipped_jv = -jv_amount
                 # Show + or - depending on sign
                 if jv_amount >= 0:
-                    html_table += f'<td title="Double Click to Pay" class="jv-cell" data-group-id="{index.id}" data-group-name="{index}" data-jv-amount="{flipped_jv}" > {float_format.format(flipped_jv)}</td>'
+                    html_table += f'<td title="Double Click to Pay" class="jv-cell" data-group-id="{index.id}" data-group-name="{escape(str(index))}" data-jv-amount="{flipped_jv}" > {float_format.format(flipped_jv)}</td>'
                 else:
-                    html_table += f'<td title="Double Click To Pay Jv Amount" class="jv-cell" data-group-id="{index.id}" data-group-name="{index}" data-jv-amount="{flipped_jv}">{float_format.format(flipped_jv)}</td>'
+                    html_table += f'<td title="Double Click To Pay Jv Amount" class="jv-cell" data-group-id="{index.id}" data-group-name="{escape(str(index))}" data-jv-amount="{flipped_jv}">{float_format.format(flipped_jv)}</td>'
             
             elif col_name == 'New Collection':
                 jv_amount = JV_lookup.get(index.id, 0)
@@ -7479,25 +8936,54 @@ def GroupWiseDashboard(request):
                 jv_amount = JV_lookup.get(index.id, 0)
                 new_collection_total = float(group_collection_sum) + float(jv_amount)
                 due_amount = round(total_value - new_collection_total, 2)
-                # html_table += f"<td>{float_format.format(due_amount)}</td>"
-                html_table += f'<td title="Double Click to Pay Due Amount" class="due-amount-cell" data-group-id="{index.id}" data-group-name="{index}" data-due-amount="{due_amount}" data-exact-due="{due_amount}">{float_format.format(due_amount)}</td>'
+                rounded_group_due = int(round(due_amount))
+                if rounded_group_due == 0:
+                    rounded_group_due = 0
+                due_overall_status = "due-positive" if rounded_group_due > 0 else ("due-negative" if rounded_group_due < 0 else "due-zero")
+                formatted_due_str = float_format.format(rounded_group_due)
+                html_table += (
+                    f'<td title="Double Click to Pay Due Amount" class="due-amount-cell {due_overall_status}" data-group-id="{index.id}" data-group-name="{escape(str(index))}" data-due-amount="{due_amount}" data-exact-due="{due_amount}" style="position: relative; min-width: 110px; padding-right: 28px;">'
+                    f'<span>{formatted_due_str}</span>'
+                    f'<button class="copy-group-due-btn" type="button" data-group-id="{index.id}" data-group-name="{escape(str(index))}" data-due-amount="{due_amount}" style="position: absolute; right: 5px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; color: #007bff; padding: 2px 5px;" title="Copy Due Breakdown">'
+                    f'<i class="fa fa-copy"></i>'
+                    f'</button>'
+                    f'</td>'
+                )
             else:
                 html_table += f"<td>{float_format.format(cell)}</td>"
             
         html_table += "</tr>\n"
     html_table += "</tbody>"
-    html_table += "<tfoot><tr>"
-    html_table += "<th>Total</th>"
+    html_table += "<tfoot style='white-space: nowrap;'><tr>"
+    html_table += "<th class='fixed-group-col' style='text-align:center; vertical-align:middle;'>Total</th>"
     # for i,row in dfi.iterrows():
     #     html_table += f"<td ondblclick=\"transaction_title()\">{float_format.format(row['IPOAmount'])}</td>"
-    total_new_collection_footer = sum(Decimal(str(x)) for x in CollectionTotalPerGroup) + sum(JV_list)
-    acc_grand_total, due_grand_total = Decimal('0.0'),Decimal('0.0')
+    # Footer totals: JV and Collection of EVERY group of the broker, not of the groups left on screen.
+    # all_grpname is the list after the search box and the "Show Zero Due Account" switch, so summing over it made
+    # the footer change when the switch was turned off (the collection of the settled groups dropped out while the
+    # footer Total still counted all their orders, so the footer Due jumped although those groups owe nothing).
+    # all_groups (every group of the broker) is also what the Total column below and the lookups are built from.
+    all_jv_list = [JV_lookup.get(g.id, 0) for g in all_groups]
+    all_jv_sum = sum(all_jv_list)
+    all_collection_sum = sum(
+        accounting_lookup.get((g.id, ipo.id), 0)
+        for g in all_groups
+        for ipo in IPOName
+        if ipo.IPOPrice != ipo.PreOpenPrice
+    )
+    total_new_collection_footer = Decimal(str(all_collection_sum)) + all_jv_sum
+    DueAmountSum = Decimal(str(Total)) - total_new_collection_footer
+
+    acc_grand_total, due_grand_total = Decimal('0.0'), Decimal('0.0')
     for ipo in IPOName:
         # ipo_total = Decimal(dfi.loc[IPOName.index(ipo), 'IPOAmount'])
         ipo_total = Decimal(float(dfi.loc[IPOName.index(ipo), 'IPOAmount']))
         acc_total = sum(accounting_dict.get((group.id, ipo.id),0) for group in all_groups)
         # due_total = sum(due_dict.get((group.id, ipo.id), 0) for group in all_groups)
         due_total = ipo_total - acc_total
+        rounded_footer_ipo_due = int(round(float(due_total)))
+        if rounded_footer_ipo_due == 0:
+            rounded_footer_ipo_due = 0
         
         acc_grand_total += acc_total
         due_grand_total += due_total
@@ -7507,13 +8993,13 @@ def GroupWiseDashboard(request):
         # html_table += f"Due: {float_format.format(due_total)}"
         # html_table += "</td>"
         html_table += f"""
-            <td>
+            <td class='fixed-ipo-col' style='text-align:center; vertical-align:middle;'>
                 Total: {float_format.format(ipo_total)}<br>
                 Collection: {float_format.format(acc_total)}<br>
-                Due: {float_format.format(due_total)}
+                Due: {float_format.format(rounded_footer_ipo_due)}
             </td>
         """
-    html_table += f"<td>{float_format.format(sum(JV_list))}</td>" 
+    html_table += f"<td>{float_format.format(-all_jv_sum)}</td>" 
     html_table += f"<td>{float_format.format(Total)}</td>"
     html_table += f"<td>{float_format.format(total_new_collection_footer)}</td>" 
     html_table += f"<td>{float_format.format(DueAmountSum)}</td>"
@@ -7521,7 +9007,46 @@ def GroupWiseDashboard(request):
     html_table += "</table>"
     
     entry_sorted = sorted(all_grpname,  key=lambda x: x.GroupName.lower())
-    return render(request, 'GroupWiseDashboard.html', {'entry_sorted':entry_sorted,'entry': grpname, 'lenofipo': l,"ipos": ipos, "groups": groups, 'IPOName': IPOName, 'html_table': html_table,'IPOAmount':IPOAmount,'Total':Total,'SumCollection':SumCollection,'DueAmountSum':DueAmountSum,'page_obj': page_obj,'GWD_page_size':page_size})
+    return render(request, 'GroupWiseDashboard.html', {
+        'entry_sorted':entry_sorted,
+        'entry': grpname, 
+        'lenofipo': l,
+        "ipos": ipos, 
+        "groups": groups, 
+        'IPOName': IPOName, 
+        'html_table': html_table,
+        'IPOAmount':IPOAmount,
+        'Total':Total,
+        'SumCollection':SumCollection,
+        'DueAmountSum':DueAmountSum,
+        'page_obj': page_obj,
+        'GWD_page_size':page_size, 
+        'SearchQuery': SearchQuery,
+        'sort_col': sort_col,
+        'sort_dir': sort_dir,
+        'show_zero_due': show_zero_due
+    })
+    
+# Positions Page
+def _position_count_attrs(category, investor, stats):
+    """Attributes that give a Positions count cell the Status page hover card (BUY / SELL and the remarks)."""
+    if not (stats['buy_qty'] or stats['sell_qty']):
+        return ""
+    payload = {"category": category, "investor": investor, "buy_qty": "{:.0f}".format(stats['buy_qty']),
+               "sell_qty": "{:.0f}".format(stats['sell_qty']), "remarks": stats['remarks']}
+    return f' class="count-remark-cell" data-count-info="{html.escape(json.dumps(payload))}"'
+
+
+def _position_allot_attrs(category, investor, stats):
+    """Attributes that give a Positions allotted cell the Status page hover card (apps, shares and the apps x shares breakdown)."""
+    if not (stats['buy_alloted'] or stats['sell_alloted']):
+        return ""
+    payload = {"category": category, "investor": investor,
+               "buy_lots": "{:.0f}".format(stats['buy_alloted']), "sell_lots": "{:.0f}".format(stats['sell_alloted']),
+               "buy_shares": "{:.0f}".format(stats['buy_alloted_qty']), "sell_shares": "{:.0f}".format(stats['sell_alloted_qty']),
+               "buy_breakdown": stats['buy_breakdown'], "sell_breakdown": stats['sell_breakdown']}
+    return f' class="alloted-breakdown-cell" data-allot-info="{html.escape(json.dumps(payload))}"'
+
 
 def group_billing_details(request, group_id=None):
     if not request.user.is_authenticated:
@@ -7546,7 +9071,6 @@ def group_billing_details(request, group_id=None):
     empty_groups = []
     populated_count = 0
     groups_processed_count = 0
-    
     ipos = CurrentIpoName.objects.filter(user=request.user).order_by('-id')
     
     for current_group in groups_to_process:
@@ -7622,9 +9146,20 @@ def group_billing_details(request, group_id=None):
         
             st_buy_alloted_qty = orderdetails.filter(~Q(AllotedQty=None), ~Q(AllotedQty=0), Order__OrderCategory="Subject To", Order__OrderType="BUY").aggregate(Sum('AllotedQty'))['AllotedQty__sum'] or 0
             st_sell_alloted_qty = orderdetails.filter(~Q(AllotedQty=None), ~Q(AllotedQty=0), Order__OrderCategory="Subject To", Order__OrderType="SELL").aggregate(Sum('AllotedQty'))['AllotedQty__sum'] or 0
-        #     total_share = premium_count + total_kostak_alloted_shares + total_st_alloted_shares
+            total_st_alloted_shares = st_buy_alloted_qty - st_sell_alloted_qty
+            total_share = premium_count + total_kostak_alloted_shares + total_st_alloted_shares
             total_amount = kostak_billing + st_billing + premium_billing
+            ipo_price = float(ipo.IPOPrice) if ipo.IPOPrice else 0.0
+            ipo_pre_open = float(ipo.PreOpenPrice) if ipo.PreOpenPrice else 0.0
+            if total_share != 0:
+                avg_rate = (total_amount / total_share) - (ipo_pre_open - ipo_price)
+            else:
+                avg_rate = 0.0
         
+            k_avg = (kostak_billing / total_kostak_alloted_shares) - (ipo_pre_open - ipo_price) if total_kostak_alloted_shares != 0 else None
+            st_avg = (st_billing / total_st_alloted_shares) - (ipo_pre_open - ipo_price) if total_st_alloted_shares != 0 else None
+            p_avg = (premium_billing / premium_count) - (ipo_pre_open - ipo_price) if premium_count != 0 else None
+
             sme_data.append({
                 'ipo_name': ipo.IPOName,
                 'ipo_id': ipo.id,
@@ -7640,6 +9175,10 @@ def group_billing_details(request, group_id=None):
                 'premium_billing': premium_billing,
                 'total_share': total_share,
                 'total_amount': total_amount,
+                'avg_rate': avg_rate,
+                'k_avg': k_avg,
+                'st_avg': st_avg,
+                'p_avg': p_avg,
                 'buy_kostak_qty': kostak_buy_qty,
                 'sell_kostak_qty': kostak_sell_qty,
                 'buy_kostak_alloted': kostak_buy_alloted,
@@ -7692,14 +9231,14 @@ def group_billing_details(request, group_id=None):
             for row in sme_data:
                 tr_class = "archived-ipo" if row.get("is_tally") else ""
                 checked = "checked" if row.get("is_tally") else ""
-                sme_html_table += f"<tr class='{tr_class}' style='text-align: center;'>"
+                sme_html_table += f"<tr class='{tr_class}' data-ipo-name='{html.escape(row['ipo_name'])}' style='text-align: center;'>"
                 ts_val = row.get('ts_str', '')
                 ts_html = f"<br><span class='tally-ts-span' style='font-size: 0.65rem; font-weight: normal;'>{ts_val}</span>"
-                sme_html_table += f"<th><input type='checkbox' class='ipo-archive-checkbox' style='cursor: pointer; margin:0; transform: scale(1.2);' data-id='{row['ipo_id']}' data-group='{current_group.GroupName}' {checked} title='Tally status'>{ts_html}</th>"
-                sme_html_table += f"<th><a href='/{row['ipo_id']}/Status' style='color:blue; text-decoration: underline;'>{row['ipo_name']}</a></th>"
+                sme_html_table += f"<th><input type='checkbox' class='ipo-archive-checkbox' style='cursor: pointer; margin:0; transform: scale(1.2);' data-id='{row['ipo_id']}' data-group='{escape(current_group.GroupName)}' {checked} title='Tally status'>{ts_html}</th>"
+                sme_html_table += f"<th><a href='/{row['ipo_id']}/Status' style='color:blue; text-decoration: underline;' title='{escape(row['ipo_name'])}'>{escape(row['ipo_name'])}</a></th>"
                 sme_html_table += f"<td>"
                 if row['kostak_count'] != 0:
-                    sme_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{current_group.GroupName}/Kostak/All' data-toggle='tooltip' data-placement='auto' title='BUY:{int(row['buy_kostak_qty'])}     SELL:{int(row['sell_kostak_qty'])}'>{int(row['kostak_count'])}</a>"
+                    sme_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{escape(current_group.GroupName)}/Kostak/All' data-toggle='tooltip' data-placement='auto' title='BUY:{int(row['buy_kostak_qty'])}     SELL:{int(row['sell_kostak_qty'])}'>{int(row['kostak_count'])}</a>"
                 else:
                     sme_html_table += f"{int(row['kostak_count'])}"
                 sme_html_table += "</td>"
@@ -7708,7 +9247,7 @@ def group_billing_details(request, group_id=None):
             
                 sme_html_table += f"<td>"
                 if row['st_count'] != 0:
-                    sme_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{current_group.GroupName}/Subject To/All' data-toggle='tooltip' data-placement='auto' title='BUY:{int(row['buy_st_qty'])}     SELL:{int(row['sell_st_qty'])}'>{int(row['st_count'])}</a>"
+                    sme_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{escape(current_group.GroupName)}/Subject To/All' data-toggle='tooltip' data-placement='auto' title='BUY:{int(row['buy_st_qty'])}     SELL:{int(row['sell_st_qty'])}'>{int(row['st_count'])}</a>"
                 else:
                     sme_html_table += f"{int(row['st_count'])}"
                 sme_html_table += "</td>"
@@ -7717,13 +9256,25 @@ def group_billing_details(request, group_id=None):
             
                 sme_html_table += f"<td>"
                 if row['premium_count'] != 0:
-                    sme_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{current_group.GroupName}/Premium/All' data-toggle='tooltip' data-placement='auto' title='BUY:{int(row['buy_premium_qty'])}     SELL:{int(row['sell_premium_qty'])}'>{int(row['premium_count'])}</a>"
+                    sme_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{escape(current_group.GroupName)}/Premium/All' data-toggle='tooltip' data-placement='auto' title='BUY:{int(row['buy_premium_qty'])}     SELL:{int(row['sell_premium_qty'])}'>{int(row['premium_count'])}</a>"
                 else:
                     sme_html_table += f"{int(row['premium_count'])}"
                 sme_html_table += "</td>"
                 sme_html_table += f"<td data-toggle='tooltip' data-placement='auto' title='BUY:{row['buy_premium_amt']:.1f}     SELL:{row['sell_premium_amt']:.1f}'>{row['premium_billing']:.1f}</td>"
             
-                sme_html_table += f"<td data-toggle='tooltip' data-placement='auto' title='Kostak:{row['total_kostak_alloted_shares']}     Subject To:{row['total_st_alloted_shares']}     Premium:{row['premium_count']}'>{int(row['total_share'])}</td>"
+                avg_html = ""
+                tooltip_avg = ""
+                if row.get('total_share') != 0:
+                    avg_val = row['avg_rate']
+                    avg_str = format_avg_rate(avg_val)
+                    tooltip_avg = f" &#013;&#010;Avg Rate: {avg_str}"
+                    avg_html = f"<span class='row-avg-wrapper'> @ <span class='row-avg-disp' style='font-weight: 600;'>{avg_str}</span></span>"
+
+                k_tip = f"Kostak:{row['total_kostak_alloted_shares']} @ {format_avg_rate(row['k_avg'])}" if row.get('k_avg') is not None else f"Kostak:{row['total_kostak_alloted_shares']}"
+                st_tip = f"Subject To:{row['total_st_alloted_shares']} @ {format_avg_rate(row['st_avg'])}" if row.get('st_avg') is not None else f"Subject To:{row['total_st_alloted_shares']}"
+                p_tip = f"Premium:{row['premium_count']} @ {format_avg_rate(row['p_avg'])}" if row.get('p_avg') is not None else f"Premium:{row['premium_count']}"
+
+                sme_html_table += f"<td data-order='{row['total_share']}' data-toggle='tooltip' data-placement='auto' title='{k_tip}     {st_tip}     {p_tip}{tooltip_avg}'>{int(row['total_share'])}{avg_html}</td>"
                 sme_html_table += f"<td data-toggle='tooltip' data-placement='auto'>{row['total_amount']:.0f}</td>"
             
                 sme_html_table += "</tr>\n"
@@ -7766,8 +9317,29 @@ def group_billing_details(request, group_id=None):
                 buy_amt = cat_orders.filter(OrderType="BUY").aggregate(Sum('Amount'))['Amount__sum'] or 0
                 sell_amt = cat_orders.filter(OrderType="SELL").aggregate(Sum('Amount'))['Amount__sum'] or 0
                 billing = buy_amt + sell_amt
-            
+
+                # the same hover cards the Status page has: remarks behind the count, apps x shares behind the allotment
+                remark_totals = {}
+                for order_type, quantity, remark, rate, method in cat_orders.values_list("OrderType", "Quantity", "remark", "Rate", "Method"):
+                    remark_text = (format_remark(remark) or "").strip() or "-"
+                    totals = remark_totals.setdefault(((order_type or "BUY").upper(), remark_text), [0.0, 0.0])
+                    totals[0] += float(quantity or 0)
+                    totals[1] += _order_rate_amount(category, method, inv_type, rate, quantity, ipo)
+                remarks = [{"type": kind, "qty": qty, "amount": abs(amount), "remark": text}
+                           for (kind, text), (qty, amount) in sorted(remark_totals.items(), key=lambda item: item[0][0] != "BUY")]
+                breakdown = {"BUY": [], "SELL": []}
+                for item in (orderdetails.filter(~Q(AllotedQty=None), ~Q(AllotedQty=0),
+                                                 Order__OrderCategory=category, Order__InvestorType=inv_type)
+                             .values("Order__OrderType", "AllotedQty").annotate(app_count=Count("id"))
+                             .order_by("-AllotedQty")):
+                    each = item["AllotedQty"]
+                    each = int(each) if float(each).is_integer() else each
+                    side = (item["Order__OrderType"] or "BUY").upper()
+                    if side in breakdown:
+                        breakdown[side].append({"apps": item["app_count"], "qty": each, "tot": each * item["app_count"]})
+
                 return {
+                    'remarks': remarks, 'buy_breakdown': breakdown["BUY"], 'sell_breakdown': breakdown["SELL"],
                     'count': count, 'alloted': alloted, 'billing': billing,
                     'buy_qty': buy_qty, 'sell_qty': sell_qty,
                     'buy_alloted': buy_alloted, 'sell_alloted': sell_alloted,
@@ -7837,7 +9409,20 @@ def group_billing_details(request, group_id=None):
             total_shares = total_kostak_shares + total_st_shares + p_shares
         
             total_amount = p_billing + k_retail['billing'] + k_shni['billing'] + k_bhni['billing'] + st_retail['billing'] + st_shni['billing'] + st_bhni['billing'] + call_billing + put_billing
+            ipo_price = float(ipo.IPOPrice) if ipo.IPOPrice else 0.0
+            ipo_pre_open = float(ipo.PreOpenPrice) if ipo.PreOpenPrice else 0.0
+            if total_shares != 0:
+                # the Call and Put amounts are in the Total amount column, but not in the average of the shares
+                avg_rate = ((total_amount - call_billing - put_billing) / total_shares) - (ipo_pre_open - ipo_price)
+            else:
+                avg_rate = 0.0
         
+            total_kostak_billing = k_retail['billing'] + k_shni['billing'] + k_bhni['billing']
+            total_st_billing = st_retail['billing'] + st_shni['billing'] + st_bhni['billing']
+            k_avg = (total_kostak_billing / total_kostak_shares) - (ipo_pre_open - ipo_price) if total_kostak_shares != 0 else None
+            st_avg = (total_st_billing / total_st_shares) - (ipo_pre_open - ipo_price) if total_st_shares != 0 else None
+            p_avg = (p_billing / p_shares) - (ipo_pre_open - ipo_price) if p_shares != 0 else None
+
             mainboard_data.append({
                 'ipo_name': ipo.IPOName,
                 'ipo_id': ipo.id,
@@ -7855,6 +9440,10 @@ def group_billing_details(request, group_id=None):
                 'put_billing': put_billing,
                 'total_shares': total_shares,
                 'total_amount': total_amount,
+                'avg_rate': avg_rate,
+                'k_avg': k_avg,
+                'st_avg': st_avg,
+                'p_avg': p_avg,
                 'p_buy_qty': p_buy_qty,
                 'p_sell_qty': p_sell_qty,
                 'p_buy_amt': p_buy_amt,
@@ -7906,24 +9495,24 @@ def group_billing_details(request, group_id=None):
                 tr_class = "archived-ipo" if row.get("is_tally") else ""
                 checked = "checked" if row.get("is_tally") else ""
                 escaped_opts = html.escape(row.get('options_breakdown', '[]'))
-                mainboard_html_table += f"<tr class='{tr_class}' data-options-breakdown='{escaped_opts}' style='text-align: center;'>"
+                mainboard_html_table += f"<tr class='{tr_class}' data-ipo-name='{html.escape(row['ipo_name'])}' data-options-breakdown='{escaped_opts}' style='text-align: center;'>"
                 ts_val = row.get('ts_str', '')
                 ts_html = f"<br><span class='tally-ts-span' style='font-size: 0.65rem; font-weight: normal;'>{ts_val}</span>"
-                mainboard_html_table += f"<th style='border-left: 1px solid #555; border-right: 1px solid #555;'><input type='checkbox' class='ipo-archive-checkbox' style='cursor: pointer; margin:0; transform: scale(1.2);' data-id='{row['ipo_id']}' data-group='{current_group.GroupName}' {checked} title='Tally status'>{ts_html}</th>"
-                mainboard_html_table += f"<th style='border-left: 1px solid #555; border-right: 1px solid #555;'><a href='/{row['ipo_id']}/Status' style='color:blue; text-decoration: underline;'>{row['ipo_name']}</a></th>"
+                mainboard_html_table += f"<th style='border-left: 1px solid #555; border-right: 1px solid #555;'><input type='checkbox' class='ipo-archive-checkbox' style='cursor: pointer; margin:0; transform: scale(1.2);' data-id='{row['ipo_id']}' data-group='{escape(current_group.GroupName)}' {checked} title='Tally status'>{ts_html}</th>"
+                mainboard_html_table += f"<th style='border-left: 1px solid #555; border-right: 1px solid #555;'><a href='/{row['ipo_id']}/Status' style='color:blue; text-decoration: underline;' title='{escape(row['ipo_name'])}'>{escape(row['ipo_name'])}</a></th>"
             
                 for k_type in ['k_retail', 'k_shni', 'k_bhni']:
                     k = row[k_type]
                     inv = k_type.split('_')[1].upper()
                     k_left_border = " border-left: 1px solid #555;" if k_type == 'k_retail' else ""
-                    mainboard_html_table += f"<td style='{k_left_border}'>"
+                    mainboard_html_table += f"<td style='{k_left_border}'{_position_count_attrs('Kostak', inv, k)}>"
                     if k['count'] != 0:
-                        mainboard_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{current_group.GroupName}/Kostak/{inv}' data-toggle='tooltip' data-placement='auto' title='BUY:{float_format.format(k['buy_qty'])}     SELL:{float_format.format(k['sell_qty'])}'>{int(k['count'])}</a>"
+                        mainboard_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{escape(current_group.GroupName)}/Kostak/{inv}' data-toggle='tooltip' data-placement='auto' title='BUY:{float_format.format(k['buy_qty'])}     SELL:{float_format.format(k['sell_qty'])}'>{int(k['count'])}</a>"
                     else:
                         mainboard_html_table += f"{int(k['count'])}"
                     mainboard_html_table += "</td>"
                 
-                    mainboard_html_table += f"<td data-toggle='tooltip' data-placement='auto' title='BUY-K: {k['buy_alloted']}     SELL-K: {k['sell_alloted']}  &#013;&#010;BUY-Sh:{float_format.format(k['buy_alloted_qty'])}    SELL-Sh:{float_format.format(k['sell_alloted_qty'])}'>{int(k['alloted'])}</td>"
+                    mainboard_html_table += f"<td{_position_allot_attrs('Kostak', inv, k)} data-toggle='tooltip' data-placement='auto' title='BUY-K: {k['buy_alloted']}     SELL-K: {k['sell_alloted']}  &#013;&#010;BUY-Sh:{float_format.format(k['buy_alloted_qty'])}    SELL-Sh:{float_format.format(k['sell_alloted_qty'])}'>{int(k['alloted'])}</td>"
                 
                     k_right_border = " border-right: 1px solid #555;"
                     mainboard_html_table += f"<td style='{k_right_border}' data-toggle='tooltip' data-placement='auto' title='BUY: {float_format.format(k['buy_amt'])}     SELL: {float_format.format(k['sell_amt'])}'>{k['billing']:.1f}</td>"
@@ -7932,21 +9521,21 @@ def group_billing_details(request, group_id=None):
                     st = row[st_type]
                     inv = st_type.split('_')[1].upper()
                     st_left_border = " border-left: 1px solid #555;" if st_type == 'st_retail' else ""
-                    mainboard_html_table += f"<td style='{st_left_border}'>"
+                    mainboard_html_table += f"<td style='{st_left_border}'{_position_count_attrs('Subject To', inv, st)}>"
                     if st['count'] != 0:
-                        mainboard_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{current_group.GroupName}/Subject To/{inv}' data-toggle='tooltip' data-placement='auto' title='BUY:{float_format.format(st['buy_qty'])}     SELL:{float_format.format(st['sell_qty'])}'>{int(st['count'])}</a>"
+                        mainboard_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{escape(current_group.GroupName)}/Subject To/{inv}' data-toggle='tooltip' data-placement='auto' title='BUY:{float_format.format(st['buy_qty'])}     SELL:{float_format.format(st['sell_qty'])}'>{int(st['count'])}</a>"
                     else:
                         mainboard_html_table += f"{int(st['count'])}"
                     mainboard_html_table += "</td>"
                 
-                    mainboard_html_table += f"<td data-toggle='tooltip' data-placement='auto' title='BUY-S: {st['buy_alloted']}     SELL-S: {st['sell_alloted']}  &#013;&#010;BUY-Sh:{float_format.format(st['buy_alloted_qty'])}    SELL-Sh:{float_format.format(st['sell_alloted_qty'])}'>{int(st['alloted'])}</td>"
+                    mainboard_html_table += f"<td{_position_allot_attrs('Subject To', inv, st)} data-toggle='tooltip' data-placement='auto' title='BUY-S: {st['buy_alloted']}     SELL-S: {st['sell_alloted']}  &#013;&#010;BUY-Sh:{float_format.format(st['buy_alloted_qty'])}    SELL-Sh:{float_format.format(st['sell_alloted_qty'])}'>{int(st['alloted'])}</td>"
                 
                     st_right_border = " border-right: 1px solid #555;"
                     mainboard_html_table += f"<td style='{st_right_border}' data-toggle='tooltip' data-placement='auto' title='BUY: {float_format.format(st['buy_amt'])}     SELL: {float_format.format(st['sell_amt'])}'>{st['billing']:.1f}</td>"
 
                 mainboard_html_table += f"<td style='border-left: 1px solid #555;'>"
                 if row['p_shares'] != 0:
-                    mainboard_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{current_group.GroupName}/Premium/All' data-toggle='tooltip' data-placement='auto' title='BUY:{float_format.format(row['p_buy_qty'])}     SELL:{float_format.format(row['p_sell_qty'])}'>{int(row['p_shares'])}</a>"
+                    mainboard_html_table += f"<a style='color:blue; text-decoration-line: underline;' href='/{row['ipo_id']}/Order/{escape(current_group.GroupName)}/Premium/All' data-toggle='tooltip' data-placement='auto' title='BUY:{float_format.format(row['p_buy_qty'])}     SELL:{float_format.format(row['p_sell_qty'])}'>{int(row['p_shares'])}</a>"
                 else:
                     mainboard_html_table += f"{int(row['p_shares'])}"
                 mainboard_html_table += "</td>"
@@ -7956,7 +9545,19 @@ def group_billing_details(request, group_id=None):
                 mainboard_html_table += f"<td style='border-left: 1px solid #555;' data-toggle='tooltip' data-placement='auto' title='BUY: {float_format.format(row['c_buy_amt'])}     SELL: {float_format.format(row['c_sell_amt'])}'>{row['call_billing']:.1f}</td>"
                 mainboard_html_table += f"<td style='border-right: 1px solid #555;' data-toggle='tooltip' data-placement='auto' title='BUY: {float_format.format(row['put_buy_amt'])}     SELL: {float_format.format(row['put_sell_amt'])}'>{row['put_billing']:.1f}</td>"
             
-                mainboard_html_table += f"<td style='border-left: 1px solid #555;' data-toggle='tooltip' data-placement='auto' title='Kostak:{float_format.format(row['total_kostak_shares'])}     Subject To:{float_format.format(row['total_st_shares'])}     Premium:{float_format.format(row['p_shares'])}'>{int(row['total_shares'])}</td>"
+                avg_html = ""
+                tooltip_avg = ""
+                if row.get('total_shares') != 0:
+                    avg_val = row['avg_rate']
+                    avg_str = format_avg_rate(avg_val)
+                    tooltip_avg = f" &#013;&#010;Avg Rate: {avg_str}"
+                    avg_html = f"<span class='row-avg-wrapper'> @ <span class='row-avg-disp' style='font-weight: 600;'>{avg_str}</span></span>"
+
+                k_tip = f"Kostak:{float_format.format(row['total_kostak_shares'])} @ {format_avg_rate(row['k_avg'])}" if row.get('k_avg') is not None else f"Kostak:{float_format.format(row['total_kostak_shares'])}"
+                st_tip = f"Subject To:{float_format.format(row['total_st_shares'])} @ {format_avg_rate(row['st_avg'])}" if row.get('st_avg') is not None else f"Subject To:{float_format.format(row['total_st_shares'])}"
+                p_tip = f"Premium:{float_format.format(row['p_shares'])} @ {format_avg_rate(row['p_avg'])}" if row.get('p_avg') is not None else f"Premium:{float_format.format(row['p_shares'])}"
+
+                mainboard_html_table += f"<td style='border-left: 1px solid #555;' data-order='{row['total_shares']}' data-toggle='tooltip' data-placement='auto' title='{k_tip}     {st_tip}     {p_tip}{tooltip_avg}'>{int(row['total_shares'])}{avg_html}</td>"
                 mainboard_html_table += f"<td style='border-right: 1px solid #555;'>{row['total_amount']:.0f}</td>"
                 mainboard_html_table += "</tr>\n"
             mainboard_html_table += "</tbody></table>"
@@ -7978,7 +9579,6 @@ def group_billing_details(request, group_id=None):
     next_offset = offset + groups_processed_count if not group_id else 0
 
     if request.headers.get('x-requested-with') == 'XMLHttpRequest':
-        from django.template.loader import render_to_string
         html_content = render_to_string('partials/group_billing_partial.html', {
             'group_tables': group_tables,
             'empty_groups': empty_groups,
@@ -7988,6 +9588,7 @@ def group_billing_details(request, group_id=None):
 
     return render(request, 'group_billing_details.html', {
         'groups': groups,
+        'ipos': ipos,
         'selected_group': selected_group,
         'group_tables': group_tables,
         'empty_groups': empty_groups,
@@ -8021,7 +9622,7 @@ def BackUp(request):
             page_number = request.GET.get('page')
             page_obj = paginator.get_page(page_number)
         else:
-            paginator = Paginator(entry, page_size)
+            paginator = Paginator(entry, _rows_per_page(page_size))
             page_number = request.GET.get('page')
             page_obj = paginator.get_page(page_number)
         
@@ -8045,7 +9646,11 @@ def BackUp(request):
     for i, row in df.iterrows():
         html_table += "<tr >"
         html_table += f"<th>{row.sr_no}</th>"
-        html_table += f"<th>{row.IPOName}</th>"
+        # The table is assembled as a raw HTML string and printed with |safe, so Django's automatic
+        # escaping does not apply. An IPO name is free text typed by the broker (or imported); printed
+        # as-is, a name such as <img src=x onerror=...> became live HTML / script on this page
+        # (stored XSS). escape() turns < > & " ' into entities so the name is shown as plain text.
+        html_table += f"<th>{escape(row.IPOName)}</th>"
         html_table += f"<td style='white-space: nowrap;'><button onclick=\"window.location.href='/{ row.id }/Backup/';\"\
                     class='btn btn-outline-primary' style='width: 72px;'>Backup</button></td> "
     
@@ -8083,14 +9688,37 @@ def update_client_sync(c, name, group):
         return True
     return False
 
-async def handle_single_row(userid, PAN, clientname, allotedqty, DematNo, Application, rate, request, row_id, IPOid, OrderType, Groupfilter, IPOTypefilter, InvestorTypefilter, page_number, Order_idlist, clients_cache=None, assigned_pans_cache=None, update_alloted_only=False):
+def save_rows_in_bulk(rows):
+    """Writes the rows Update All changed in one bulk UPDATE; if the database refuses it (e.g. one value too long
+    for MySQL), every row is saved on its own so the good rows are still stored, as when each row was saved alone."""
+    if not rows:
+        return
+    fields = ['OrderDetailPANNo', 'DematNumber', 'ApplicationNumber', 'AllotedQty']
     try:
-        employee = await sync_to_async(OrderDetail.objects.select_related('Order__OrderGroup', 'OrderDetailPANNo').get)(user_id=userid, id=row_id)
+        with transaction.atomic():
+            OrderDetail.objects.bulk_update(rows, fields, batch_size=500)
+    except Exception:
+        traceback.print_exc()
+        for od in rows:
+            try:
+                od.save(update_fields=fields)
+            except Exception as e:
+                traceback.print_exc()
+                print(f"Error handling row {od.id}: {e}")
+
+
+async def handle_single_row(userid, PAN, clientname, allotedqty, DematNo, Application, rate, request, row_id, IPOid, OrderType, Groupfilter, IPOTypefilter, InvestorTypefilter, page_number, Order_idlist, clients_cache=None, assigned_pans_cache=None, update_alloted_only=False, rows_cache=None, save_list=None):
+    # rows_cache: the batch's rows read in one query (row id -> OrderDetail); save_list: rows to write in one bulk
+    # update after the batch (process_data). Without them each row is read and saved on its own, as before.
+    try:
+        employee = rows_cache.get(int(row_id)) if rows_cache is not None else None
+        if employee is None:
+            employee = await sync_to_async(OrderDetail.objects.select_related('Order__OrderGroup', 'OrderDetailPANNo').get)(user_id=userid, id=row_id)
         order_group = employee.Order.OrderGroup
 
         if PAN:
             # Clean PAN
-            cleaned_pan = re.sub(r'[^A-Za-z0-9]', '', str(PAN)).upper()
+            cleaned_pan = clean_pan(PAN)
         
             # Use Cache if provided
             client = None
@@ -8098,14 +9726,18 @@ async def handle_single_row(userid, PAN, clientname, allotedqty, DematNo, Applic
                 client = clients_cache.get(cleaned_pan)
         
             if not client:
-                # Fallback to DB if not in cache (though expected to be preloaded)
-                client, created = await sync_to_async(ClientDetail.objects.update_or_create)(
-                    user_id=userid,
-                    PANNo=cleaned_pan,
-                    defaults={'Name': clientname, 'Group': order_group}
-                )
                 if clients_cache is not None:
+                    # the cache holds every client of the batch's PANs (process_data), so this PAN is new:
+                    # one INSERT instead of update_or_create's savepoint + select + insert + release
+                    client = await sync_to_async(ClientDetail.objects.create)(
+                        user_id=userid, PANNo=cleaned_pan, Name=clientname, Group=order_group)
                     clients_cache[cleaned_pan] = client
+                else:
+                    client, created = await sync_to_async(ClientDetail.objects.update_or_create)(
+                        user_id=userid,
+                        PANNo=cleaned_pan,
+                        defaults={'Name': clientname, 'Group': order_group}
+                    )
             else:
                 # Update existing client if name or group differs
                 # if client.Name != clientname or client.Group != order_group:
@@ -8115,20 +9747,38 @@ async def handle_single_row(userid, PAN, clientname, allotedqty, DematNo, Applic
                 await sync_to_async(update_client_sync)(client, clientname, order_group)
 
             # Check for duplicates using Cache
+            curr_inv_type = (employee.Order.InvestorType or '').upper().strip() if employee.Order else ''
+            curr_rem_str = format_remark(employee.Order.remark).lower() if (employee.Order and employee.Order.remark) else ''
+            curr_is_sh = (curr_inv_type in SHAREHOLDER_INVESTOR_TYPES) and ("shareholder" in curr_rem_str)
+            curr_rid = int(row_id)
+
             exists_in_ipo = False
             if assigned_pans_cache is not None:
-                # If PAN exists in cache and it's NOT our current row_id, it's a conflict
-                if cleaned_pan in assigned_pans_cache and assigned_pans_cache[cleaned_pan] != int(row_id):
-                    exists_in_ipo = True
+                existing_entries = assigned_pans_cache.get(cleaned_pan, [])
+                for entry in existing_entries:
+                    if entry['id'] != curr_rid:
+                        # Allowed: 1 Shareholder (RETAIL/SHNI/BHNI) + 1 Standard application
+                        # Disallowed: Same type (e.g. 2 Retail Shareholders or 2 Standards)
+                        if curr_is_sh == entry['is_shareholder']:
+                            exists_in_ipo = True
+                            break
             else:
-                exists_in_ipo = await sync_to_async(
+                # Fallback to DB check
+                other_ods = await sync_to_async(list)(
                     OrderDetail.objects.filter(
                         user_id=userid, 
                         Order__OrderIPOName_id=IPOid, 
                         Order__OrderType=OrderType, 
                         OrderDetailPANNo=client
-                    ).exclude(id=row_id).exists
-                )()
+                    ).exclude(id=row_id).select_related('Order')
+                )
+                for other_od in other_ods:
+                    other_inv = (other_od.Order.InvestorType or '').upper().strip() if other_od.Order else ''
+                    other_rem = format_remark(other_od.Order.remark).lower() if (other_od.Order and other_od.Order.remark) else ''
+                    other_is_sh = (other_inv in SHAREHOLDER_INVESTOR_TYPES) and ("shareholder" in other_rem)
+                    if curr_is_sh == other_is_sh:
+                        exists_in_ipo = True
+                        break
 
             if exists_in_ipo:
                 # Allow quantity updates if the same PAN is kept
@@ -8142,7 +9792,15 @@ async def handle_single_row(userid, PAN, clientname, allotedqty, DematNo, Applic
         
             # Update cache to reflect that this row now has this PAN
             if assigned_pans_cache is not None:
-                assigned_pans_cache[cleaned_pan] = int(row_id)
+                if cleaned_pan not in assigned_pans_cache:
+                    assigned_pans_cache[cleaned_pan] = []
+                # Remove previous entry for this row_id if any
+                assigned_pans_cache[cleaned_pan] = [e for e in assigned_pans_cache[cleaned_pan] if e['id'] != curr_rid]
+                assigned_pans_cache[cleaned_pan].append({
+                    'id': curr_rid,
+                    'investor_type': curr_inv_type,
+                    'is_shareholder': curr_is_sh
+                })
         else:
             # Clear case (PAN is empty)
             employee.OrderDetailPANNo = None
@@ -8153,7 +9811,10 @@ async def handle_single_row(userid, PAN, clientname, allotedqty, DematNo, Applic
         if request.user.is_authenticated:
             employee.AllotedQty = None if allotedqty == '' else allotedqty
         
-        await sync_to_async(employee.save)()
+        if save_list is not None:
+            save_list.append(employee)
+        else:
+            await sync_to_async(employee.save)()
 
         if employee.Order_id not in Order_idlist:
             Order_idlist.append(employee.Order_id)
@@ -8180,23 +9841,61 @@ async def process_data(request,userid, pan_data, IPOid, OrderType, Groupfilter, 
 
     Order_idlist = list(order_ids_set)
 
-    # PRELOAD CACHES: Pre-fetching clients and IPODetails to avoid N+1 issues
+    # PRELOAD CACHES: the clients and the IPO applications of the PANs in THIS batch only. The caches are only
+    # ever read for these PANs; loading every client of the broker and every application of the IPO side (as
+    # model objects) on each 200-row batch made a paste of a few thousand PANs take minutes for a big account.
+    batch_pans = {clean_pan(d.get('PAN', '')) for d in pan_data.values()}
+    batch_pans.discard('')
+
     def preload_caches():
-        # Cache for all Clients of this Broker
-        c_dict = {c.PANNo.upper().strip(): c for c in ClientDetail.objects.filter(user_id=userid)}
-        # Cache for all PANs already allotted in THIS IPO (Mapping PAN -> row_id)
-        # Using a dictionary to track which row has which PAN for duplicate detection
-        assigned_p_dict = {od.OrderDetailPANNo.PANNo.upper().strip(): od.id 
-                           for od in OrderDetail.objects.filter(user_id=userid, Order__OrderIPOName_id=IPOid, Order__OrderType=OrderType).select_related('OrderDetailPANNo') 
-                           if od.OrderDetailPANNo}
+        c_dict = {}
+        assigned_p_dict = {}
+        if not batch_pans:
+            return c_dict, assigned_p_dict
+        pan_list = list(batch_pans)
+        # Clients of this broker with these PANs (last one wins for a duplicated PAN, as before)
+        for c in ClientDetail.objects.filter(user_id=userid, PANNo__in=pan_list).order_by('id'):
+            c_dict[c.PANNo.upper().strip()] = c
+        # PAN -> applications of THIS IPO side already holding it: [{id, investor_type, is_shareholder}]
+        allotted_ods = OrderDetail.objects.filter(
+            user_id=userid,
+            Order__OrderIPOName_id=IPOid,
+            Order__OrderType=OrderType,
+            OrderDetailPANNo__PANNo__in=pan_list,
+        ).values('id', 'OrderDetailPANNo__PANNo', 'Order__InvestorType', 'Order__remark').order_by('id')
+        for od in allotted_ods:
+            p = od['OrderDetailPANNo__PANNo'].upper().strip()
+            inv_t = (od['Order__InvestorType'] or '').upper().strip()
+            rem_str = format_remark(od['Order__remark']).lower() if od['Order__remark'] else ''
+            is_sh = (inv_t in SHAREHOLDER_INVESTOR_TYPES) and ("shareholder" in rem_str)
+            assigned_p_dict.setdefault(p, []).append({
+                'id': od['id'],
+                'investor_type': inv_t,
+                'is_shareholder': is_sh
+            })
         return c_dict, assigned_p_dict
 
     clients_cache, assigned_pans_cache = await sync_to_async(preload_caches)()
 
+    # The batch's rows in one query (each row used to be read on its own) and one bulk write at the end.
+    def preload_rows():
+        ids = [int(rid) for rid in pan_data.keys() if str(rid).isdigit()]
+        return {od.id: od for od in OrderDetail.objects.select_related('Order__OrderGroup', 'OrderDetailPANNo')
+                .filter(user_id=userid, id__in=ids)}
+    rows_cache = await sync_to_async(preload_rows)()
+    save_list = []
+
     for row_id, data in pan_data.items():
         PAN = data.get('PAN', '').upper().strip()
         clientname = data.get('ClientName', '')
-        allotedqty = float(data['AllotedQty']) if data.get('AllotedQty') else None
+        raw_alloted_qty = data.get('AllotedQty')
+        if raw_alloted_qty is not None and str(raw_alloted_qty).strip() != '':
+            try:
+                allotedqty = float(raw_alloted_qty)
+            except (ValueError, TypeError):
+                allotedqty = None
+        else:
+            allotedqty = None
         DematNo = data.get('DematNumber', '')
         Application = data.get('ApplicationNumber', '')
         rate = data.get('Rate', '')
@@ -8219,13 +9918,13 @@ async def process_data(request,userid, pan_data, IPOid, OrderType, Groupfilter, 
         if PAN == '':
             PAN_id = int(data['PAN_id']) if data.get('PAN_id') else None
             if PAN_id or allotedqty != Pan_Qty or DematNo != Pan_Demat or Application != Pan_App or clientname != Pan_Client:
-                task = handle_single_row(userid, PAN, clientname, allotedqty, DematNo, Application, rate, request, row_id, IPOid, OrderType, Groupfilter, IPOTypefilter, InvestorTypefilter, page_number, Order_idlist, clients_cache=clients_cache, assigned_pans_cache=assigned_pans_cache)
+                task = handle_single_row(userid, PAN, clientname, allotedqty, DematNo, Application, rate, request, row_id, IPOid, OrderType, Groupfilter, IPOTypefilter, InvestorTypefilter, page_number, Order_idlist, clients_cache=clients_cache, assigned_pans_cache=assigned_pans_cache, rows_cache=rows_cache, save_list=save_list)
                 tasks.append(task)
             continue
     
         if PAN != '':
             # Clean the PAN for consistent lookup
-            cleaned_pan = re.sub(r'[^A-Za-z0-9]', '', str(PAN)).upper()
+            cleaned_pan = clean_pan(PAN)
         
             # Use preloaded cache instead of individual database filter().first() calls
             client = clients_cache.get(cleaned_pan)
@@ -8236,27 +9935,61 @@ async def process_data(request,userid, pan_data, IPOid, OrderType, Groupfilter, 
         
             if (PAN_id != cq_id or cq_id is None) or allotedqty != Pan_Qty or DematNo != Pan_Demat or Application != Pan_App or clientname != Pan_Client:
                 if cleaned_pan and isValidPAN(cleaned_pan):
-                    task = handle_single_row(userid, cleaned_pan, clientname, allotedqty, DematNo, Application, rate, request, row_id, IPOid, OrderType, Groupfilter, IPOTypefilter, InvestorTypefilter, page_number, Order_idlist, clients_cache=clients_cache, assigned_pans_cache=assigned_pans_cache)
+                    task = handle_single_row(userid, cleaned_pan, clientname, allotedqty, DematNo, Application, rate, request, row_id, IPOid, OrderType, Groupfilter, IPOTypefilter, InvestorTypefilter, page_number, Order_idlist, clients_cache=clients_cache, assigned_pans_cache=assigned_pans_cache, rows_cache=rows_cache, save_list=save_list)
                     tasks.append(task)
         
     # All_time = datetime.now()
     if tasks:
         await asyncio.gather(*tasks)
+        await sync_to_async(save_rows_in_bulk)(save_list)
         All_time = datetime.now()
-        await sync_to_async(panupload_calculate)(IPOid, userid, Order_idlist)
+        await sync_to_async(panupload_calculate)(IPOid, userid, Order_idlist, [int(r) for r in pan_data.keys()] if pan_data else None)
     
     # for O_id in Order_idlist:
     #     await sync_to_async(calculate)(IPOid, request.user, O_id)
 
 
+def _guest_link_group_id(request, ipo_id):
+    """
+    The id of the ONE group a share-link guest may work on in this IPO, or None when the visitor has no
+    usable link for it.
+
+    A share link is made for one group of one IPO, but the session only remembered the link's owner
+    (`link_owner_<ipo>`), i.e. the broker. Views that then filtered on "rows of that broker" let a
+    guest holding group A's link change the applications of every other group of the broker.
+    The link itself is the authority, so read it again: it must exist, be for this IPO and not be
+    expired. `access_link_<ipo>` is set by resolve_shared_link; `access` (the last link opened) is the
+    fallback for sessions that were started before that key existed.
+    """
+    link_id = request.session.get(f'access_link_{ipo_id}') or request.session.get('access')
+    if not link_id:
+        return None
+    try:
+        link = SharedLink.objects.filter(id=link_id, ipo_id=ipo_id).first()
+    except (ValueError, ValidationError):      # a session value that is not a UUID / an IPO id that is not a number
+        return None
+    if link is None or not link.is_valid():
+        return None
+    return link.group_id
+
+
 def Update_pann(request,IPOid,OrderType,GrpName=None, OrderCategory=None, InvestorType=None):
     # Broker requests use their own data.  Guest requests are only allowed
     # when the access-link view has established a link owner in the session.
+    #
+    # `only_group_id` is the single group a restricted caller may write to (None = no restriction,
+    # i.e. a broker working on their own data). See the row filter before process_data() below.
+    only_group_id = None
     if request.user.is_authenticated:
         if request.user.groups.filter(name='Broker').exists():
             userid = request.user.id
         elif request.user.groups.filter(name='Customer').exists() and request.user.Broker_id:
             userid = request.user.Broker_id
+            # A Customer login belongs to one group of the broker (CustomUser.Group_id) and only
+            # sees that group's applications, so it may only save onto them as well.
+            only_group_id = request.user.Group_id
+            if not only_group_id:
+                return JsonResponse({'status': 'error', 'message': 'Not authorized.'}, status=403)
         else:
             return JsonResponse({'status': 'error', 'message': 'Not authorized.'}, status=403)
     else:
@@ -8267,6 +10000,9 @@ def Update_pann(request,IPOid,OrderType,GrpName=None, OrderCategory=None, Invest
             userid = CustomUser.objects.get(id=link_owner_id).id
         except CustomUser.DoesNotExist:
             return JsonResponse({'status': 'error', 'message': 'Invalid access link.'}, status=403)
+        only_group_id = _guest_link_group_id(request, IPOid)
+        if not only_group_id:
+            return JsonResponse({'status': 'error', 'message': 'This link is not valid any more.'}, status=403)
     # userid = request.user
     pan_data = {}
     page_number = request.GET.get('page','1')
@@ -8287,7 +10023,12 @@ def Update_pann(request,IPOid,OrderType,GrpName=None, OrderCategory=None, Invest
             Pan_App = text_split[6]
             Pan_Client = text_split[7]
             if row_id:
-                pan_data[row_id] = {
+                # .update() on the row's existing dict, not a fresh dict: the other fields of the same row
+                # (allotedqty_<id>, DematNo_<id>, clientname_<id>, Application_<id>) are collected into
+                # this dict too, and a request may list them BEFORE the PAN field. Assigning a new dict
+                # here threw those earlier values away, so e.g. an allotted quantity sent ahead of its
+                # PAN was silently not saved while the request still answered "success".
+                pan_data.setdefault(row_id, {}).update({
                 'PAN': value.upper(),  
                 'Rate': Rate,
                 'PAN_id': Pan_id,
@@ -8295,7 +10036,7 @@ def Update_pann(request,IPOid,OrderType,GrpName=None, OrderCategory=None, Invest
                 'Pan_Demat': Pan_Demat,
                 'Pan_App': Pan_App,
                 'Pan_Client': Pan_Client,
-            }
+            })
         
         if key.startswith('allotedqty_'):
             row_id = key.split('_')[1]
@@ -8326,14 +10067,46 @@ def Update_pann(request,IPOid,OrderType,GrpName=None, OrderCategory=None, Invest
             pan_data[row_id]['ApplicationNumber'] = value if value else ''
 
 
-    asyncio.run(process_data(request,userid, pan_data, IPOid, OrderType, Groupfilter, IPOTypefilter, InvestorTypefilter, page_number))
+    if only_group_id:
+        # The row ids come from the form field names (PAN_<row id>_...), so a guest or customer can put
+        # ANY row id of the broker there. process_data() only checks the broker, not the group, which
+        # let group A's link write a PAN / allotment onto group B's application. Keep only the rows
+        # that really are applications of the caller's group in this IPO and silently drop the rest
+        # (the caller's own rows in the same submit are still saved).
+        numeric_ids = [row_id for row_id in pan_data if str(row_id).isdigit()]
+        allowed_ids = {
+            str(pk) for pk in OrderDetail.objects.filter(
+                id__in=numeric_ids, user_id=userid,
+                Order__OrderIPOName_id=IPOid, Order__OrderGroup_id=only_group_id,
+            ).values_list('id', flat=True)
+        }
+        pan_data = {row_id: data for row_id, data in pan_data.items() if str(row_id) in allowed_ids}
+
+    run_async_with_fresh_db(process_data(request,userid, pan_data, IPOid, OrderType, Groupfilter, IPOTypefilter, InvestorTypefilter, page_number))
+
+    sort_col = request.POST.get('sort_col') or request.GET.get('sort_col') or ''
+    sort_dir = request.POST.get('sort_dir') or request.GET.get('sort_dir') or ''
+    sort_params = ''
+    if sort_col:
+        sort_params += f"&sort_col={sort_col}"
+    if sort_dir:
+        sort_params += f"&sort_dir={sort_dir}"
+
+    is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.headers.get('Accept') == 'application/json'
+    if is_ajax:
+        return JsonResponse({'status': 'success'})
+
+    # Keep the rest of the view state (rate filter, remark filter, page size, Net/Gross) across the redirect as well.
+    for key in ('RateFilterValue', 'RemarkFilterValue', 'page_size', 'view_mode'):
+        value = request.POST.get(key) or request.GET.get(key)
+        if value:
+            sort_params += f"&{key}={urllib.parse.quote(value, safe='')}"
 
     if request.user.is_authenticated:    
-        return redirect(f"/{IPOid}/OrderDetail/{OrderType}/{Groupfilter}/{IPOTypefilter}/{InvestorTypefilter}?page={page_number}")
+        return redirect(f"/{IPOid}/OrderDetail/{OrderType}/{Groupfilter}/{IPOTypefilter}/{InvestorTypefilter}?page={page_number}{sort_params}")
     else:
-        print("User are Unauthenticated")
-        linkid = request.session[f'access']
-        return redirect(f'/access-link/{linkid}/{OrderType}?page={page_number}')
+        linkid = request.session.get('access')
+        return redirect(f'/access-link/{linkid}/{OrderType}?page={page_number}{sort_params}')
 
 
 def ClearSelectedRecords(request):
@@ -8348,6 +10121,9 @@ def ClearSelectedRecords(request):
             return JsonResponse({'status': 'error', 'message': 'No records selected.'}, status=400)
         
         # Determine the user ID correctly, following pattern in Update_pann
+        # `only_group_id`: the single group a Customer login or a share-link guest may touch
+        # (None = a broker, no restriction). Same rule and reason as in Update_pann.
+        only_group_id = None
         try:
             if request.user.is_authenticated:
                 # Optimized group check
@@ -8355,6 +10131,9 @@ def ClearSelectedRecords(request):
                     userid = request.user.id
                 else:
                     userid = request.user.Broker_id
+                    only_group_id = request.user.Group_id
+                    if not userid or not only_group_id:
+                        return JsonResponse({'status': 'error', 'message': 'Not authorized.'}, status=403)
             else:
                 # Shared link logic
                 link_owner_id = request.session.get(f'link_owner_{ipo_id}')
@@ -8362,12 +10141,21 @@ def ClearSelectedRecords(request):
                     userid = link_owner_id
                 else:
                     return JsonResponse({'status': 'error', 'message': 'Unauthorized: Session expired or invalid.'}, status=401)
+                only_group_id = _guest_link_group_id(request, ipo_id)
+                if not only_group_id:
+                    return JsonResponse({'status': 'error', 'message': 'This link is not valid any more.'}, status=403)
         except Exception as e:
             return JsonResponse({'status': 'error', 'message': f'Auth Error: {str(e)}'}, status=401)
 
         try:
             # Fetch the records to clear, matching the exact user ownership
             records = OrderDetail.objects.filter(id__in=row_ids, user_id=userid)
+            if only_group_id:
+                # Before this filter a guest with group A's link could wipe the PAN, allotment, demat and
+                # application number of ANY application of the broker by sending its row id. A restricted
+                # caller can only clear applications of their own group in the link's IPO; other ids
+                # simply match nothing ("No records found" below).
+                records = records.filter(Order__OrderGroup_id=only_group_id, Order__OrderIPOName_id=ipo_id)
         
             if not records.exists():
                 return JsonResponse({'status': 'error', 'message': 'No records found matching your selection.'}, status=404)
@@ -8397,7 +10185,6 @@ def ClearSelectedRecords(request):
             })
         
         except Exception as e:
-            import traceback
             traceback.print_exc()
             return JsonResponse({'status': 'error', 'message': f'Database Update Error: {str(e)}'}, status=500)
         
@@ -8486,8 +10273,21 @@ def FirmAllotment(request, IPOid, OrderType, GrpName, OrderCategory, InvestorTyp
     IPOName = CurrentIpoName.objects.get(id=IPOid, user=request.user)
 
     if request.method == "POST":
-        AllotedQtyv = request.POST.get('AllotedQty', '')
+        AllotedQtyv = request.POST.get('AllotedQty', '').strip()
         Group = request.POST.get('Group', '')
+        # Blank means "clear the allotment" (handled below). Anything else must be a number that is not
+        # negative: the value was written to the AllotedQty number column as typed, so text such as
+        # "abc" raised an unhandled error (HTTP 500) and a negative quantity would have been billed.
+        if AllotedQtyv != '':
+            try:
+                qty_ok = math.isfinite(float(AllotedQtyv)) and float(AllotedQtyv) >= 0
+            except ValueError:
+                qty_ok = False
+            if not qty_ok:
+                messages.error(request, 'Allotted quantity must be a number (0 or more).')
+                if GrpName == 'None' and OrderCategory == 'None' and InvestorType == 'None':
+                    return redirect(f"/{IPOid}/OrderDetail/{OrderType}")
+                return redirect(f"/{IPOid}/OrderDetail/{OrderType}/{GrpName}/{OrderCategory}/{InvestorType}")
         if IPOName.IPOType == "MAINBOARD":
             InvestorTypeFilter = request.POST.get('InvestorType', '')
         else:
@@ -8522,33 +10322,37 @@ def FirmAllotment(request, IPOid, OrderType, GrpName, OrderCategory, InvestorTyp
     return redirect(f"/{IPOid}/OrderDetail/{OrderType}/{GrpName}/{OrderCategory}/{InvestorType}")
 
 #client wise billing fun
+BILLING_ROW_FIELDS = (
+    "id",
+    "Amount",
+    "PreOpenPrice",
+    "AllotedQty",
+    "Order__OrderGroup__GroupName",
+    "Order__OrderCategory",
+    "Order__InvestorType",
+    "Order__OrderType",
+    "Order__Rate",
+    "Order__Method",
+    "OrderDetailPANNo__PANNo",
+    "Order__remark",
+)
+
+
 @allowed_users(allowed_roles=['Broker', 'Customer'])
 def Billing(request, IPOid):
+    # Both branches return dict rows (.values): the row builder below reads row["id"], row[...].
     if request.user.groups.all()[0].name == 'Broker':
         userid = request.user
-        # entry = OrderDetail.objects.filter(
-        #     user=userid, Order__OrderIPOName_id=IPOid)
         entry = (OrderDetail.objects.filter(
             user=userid, Order__OrderIPOName_id=IPOid)
-            .values(
-            "id",
-            "Amount",
-            "PreOpenPrice",
-            "AllotedQty",
-            "Order__OrderGroup__GroupName",
-            "Order__OrderCategory",
-            "Order__InvestorType",
-            "Order__OrderType",
-            "Order__Rate",
-            "Order__Method",
-            "OrderDetailPANNo__PANNo",
-            "Order__remark",
-        ))
+            .values(*BILLING_ROW_FIELDS))
         Group = GroupDetail.objects.filter(user=userid)
     else:
+        # a client (Customer) sees only their own group's applications of their broker's IPO
         userid = request.user.Broker_id
-        entry = OrderDetail.objects.filter(
+        entry = (OrderDetail.objects.filter(
             user=userid, Order__OrderIPOName_id=IPOid, Order__OrderGroup_id=request.user.Group_id)
+            .values(*BILLING_ROW_FIELDS))
         Group = GroupDetail.objects.filter(
             user=userid, id=request.user.Group_id)
     IPO = CurrentIpoName.objects.get(id=IPOid, user=userid)
@@ -8568,6 +10372,9 @@ def Billing(request, IPOid):
         ).filter(
             Q(OrderCategory="Premium") | Q(OrderCategory="CALL") | Q(OrderCategory="PUT")
         ).select_related('OrderGroup')
+    if request.user.groups.all()[0].name != 'Broker':
+        # a client sees only their own group's Premium / CALL / PUT orders too
+        order = order.filter(OrderGroup_id=request.user.Group_id)
 
 
     Total1 = order.aggregate(Sum('Amount'))
@@ -8582,43 +10389,39 @@ def Billing(request, IPOid):
     if Total == None:
         Total = 0
     total = total + Total
-    total = total + totalorder
-
-    IPOTypefilterList = {'Kostak', 'Subject To','CALL','PUT','Premium',}
-    InvestorTypeFilterList = {'RETAIL','SHNI','BHNI','OPTIONS','PREMIUM'}
-    Groupfilter = 'All'
-    IPOTypefilter = 'All'
-    InvestorTypeFilter = 'All'
-
     SearchQuery = request.POST.get('SearchQuery', '').strip()
     if not SearchQuery:
         SearchQuery = request.GET.get('SearchQuery', '').strip()
 
-    if request.method == "POST":
-        Groupfilter = request.POST.get('Groupfilter', '')
-        IPOTypefilter = request.POST.get('IPOTypefilter', '')
-        InvestorTypeFilter = request.POST.get('InvestorTypeFilter', '')
-    
-        if Groupfilter == '' and IPOTypefilter == '' and  InvestorTypeFilter == '' :
-            Groupfilter = 'All'
-            IPOTypefilter = 'All'
-            InvestorTypeFilter = 'All'
-    
-        if is_valid_queryparam(Groupfilter) and Groupfilter != 'All':
-            gid = GroupDetail.objects.get(
-                GroupName=Groupfilter, user=userid).id
-            entry = entry.filter(Order__OrderGroup_id=gid)
-            order = order.filter(OrderGroup_id=gid)
-        if is_valid_queryparam(IPOTypefilter) and IPOTypefilter != 'All':
-            entry = entry.filter(Order__OrderCategory=IPOTypefilter)
-            order = order.filter(OrderCategory=IPOTypefilter)
-        if is_valid_queryparam(InvestorTypeFilter) and InvestorTypeFilter != 'All':
-            entry = entry.filter(Order__InvestorType=InvestorTypeFilter)
-            order = order.filter(InvestorType=InvestorTypeFilter)
+    req_data = request.POST if request.method == "POST" else request.GET
+
+    Groupfilter = req_data.get('Groupfilter', 'All') or 'All'
+    IPOTypefilter = req_data.get('IPOTypefilter', 'All') or 'All'
+    InvestorTypeFilter = req_data.get('InvestorTypeFilter', 'All') or 'All'
+
+    if request.user.groups.all()[0].name == 'Broker':
+        billing_orders = Order.objects.filter(user=userid, OrderIPOName_id=IPOid)
+    else:
+        billing_orders = Order.objects.filter(user=userid, OrderIPOName_id=IPOid, OrderGroup_id=request.user.Group_id)
+
+    Group, available_categories, available_investor_types = get_dynamic_filter_options(
+        billing_orders, userid, Groupfilter, IPOTypefilter, InvestorTypeFilter
+    )
+
+    if is_valid_queryparam(Groupfilter) and Groupfilter != 'All':
+        group_obj = GroupDetail.objects.filter(
+            GroupName=Groupfilter, user=userid).first()
+        if group_obj:
+            entry = entry.filter(Order__OrderGroup_id=group_obj.id)
+            order = order.filter(OrderGroup_id=group_obj.id)
+    if is_valid_queryparam(IPOTypefilter) and IPOTypefilter != 'All':
+        entry = entry.filter(Order__OrderCategory=IPOTypefilter)
+        order = order.filter(OrderCategory=IPOTypefilter)
+    if is_valid_queryparam(InvestorTypeFilter) and InvestorTypeFilter != 'All':
+        entry = entry.filter(Order__InvestorType=InvestorTypeFilter)
+        order = order.filter(InvestorType=InvestorTypeFilter)
 
     if SearchQuery:
-        from django.db.models.functions import Cast
-        from django.db.models import CharField
 
         entry = entry.annotate(
             rate_str=Cast('Order__Rate', CharField()),
@@ -8662,9 +10465,50 @@ def Billing(request, IPOid):
     Total = Total1['Amount__sum'] or 0
     total = totalorder + Total
     
+    req_data = request.POST if request.method == "POST" else request.GET
+    sort_col = req_data.get('sort_col', '')
+    sort_dir = req_data.get('sort_dir', 'asc')
+
+    sort_mapping_entry = {
+        1: 'Order__OrderGroup__GroupName',
+        2: 'Order__OrderCategory',
+        3: 'Order__Method',
+    }
+    sort_mapping_order = {
+        1: 'OrderGroup__GroupName',
+        2: 'OrderCategory',
+        3: 'Method',
+    }
+    col_offset = 0
+    if IPOName.IPOType == "MAINBOARD":
+        sort_mapping_entry[4] = 'Order__InvestorType'
+        sort_mapping_order[4] = 'InvestorType'
+        col_offset = 1
+        
+    sort_mapping_entry.update({
+        4 + col_offset: 'Order__OrderType',
+        5 + col_offset: 'Order__Rate',
+        6 + col_offset: 'OrderDetailPANNo__PANNo',
+        7 + col_offset: 'PreOpenPrice',
+        8 + col_offset: 'AllotedQty',
+        9 + col_offset: 'Order__remark',
+        10 + col_offset: 'Amount',
+    })
+    
+    sort_mapping_order.update({
+        4 + col_offset: 'OrderType',
+        5 + col_offset: 'Rate',
+        8 + col_offset: 'Quantity',
+        9 + col_offset: 'remark',
+        10 + col_offset: 'Amount',
+    })
+
+    entry, sort_col, sort_dir = apply_global_sorting(entry, request, sort_mapping_entry)
+    order, _, _ = apply_global_sorting(order, request, sort_mapping_order)
+
     page_obj = None
     try:
-        page_size = request.POST.get('Billing_page_size')
+        page_size = request.POST.get('Billing_page_size') or request.GET.get('Billing_page_size')
         if page_size != '' and page_size != None:
             request.session['Billing_page_size'] = page_size
         else:
@@ -8675,16 +10519,71 @@ def Billing(request, IPOid):
 
     Data = []
 
-    entry_count = entry.count() if entry else 0
-    order_count = order.count() if order else 0
-    total_count = entry_count + order_count
-
-    # If no records, render a friendly empty table and avoid pagination errors
-
-   
-    # display_page_size  = page_size if page_size != 'All' else total_count
+    # Fetch all data for global sorting
+    Data = []
+    
+    if entry is not None:
+        for row in entry:
+            entry_data = {
+                "id": row["id"],
+                "OrderGroup": row["Order__OrderGroup__GroupName"],
+                "OrderCategory": row["Order__OrderCategory"],
+                "InvestorType": row["Order__InvestorType"],
+                "OrderType": row["Order__OrderType"],
+                "Rate": row["Order__Rate"],
+                "Method": row["Order__Method"],
+                "PANNo": row["OrderDetailPANNo__PANNo"] or "",
+                "PreOpenPrice": row["PreOpenPrice"],
+                "AllotedQty": float(row["AllotedQty"]) if row["AllotedQty"] is not None else "",
+                "Amount": row["Amount"],
+                "Remark": format_remark(row["Order__remark"]) or "-",
+            }
+            Data.append(entry_data)
+            
+    if order is not None:
+        for order_detail in order:
+            order_data = {
+                'id': order_detail.id,
+                'OrderGroup': order_detail.OrderGroup.GroupName if hasattr(order_detail.OrderGroup, 'GroupName') else str(order_detail.OrderGroup),
+                'OrderCategory': order_detail.OrderCategory,
+                'InvestorType': order_detail.InvestorType,
+                'OrderType': order_detail.OrderType,
+                'Rate': order_detail.Rate,
+                'Method': order_detail.Method,
+                'PANNo': '-',   
+                'PreOpenPrice': IPO.PreOpenPrice,
+                'AllotedQty': float(order_detail.Quantity),
+                'Amount': order_detail.Amount,
+                'Remark': format_remark(order_detail.remark) or "-",
+            }
+            Data.append(order_data)
+            
+    # Sort the combined list
+    sort_mapping_list = {
+        1: 'OrderGroup',
+        2: 'OrderCategory',
+        3: 'Method',
+    }
+    col_offset = 0
+    if IPOName.IPOType == "MAINBOARD":
+        sort_mapping_list[4] = 'InvestorType'
+        col_offset = 1
+        
+    sort_mapping_list.update({
+        4 + col_offset: 'OrderType',
+        5 + col_offset: 'Rate',
+        6 + col_offset: 'PANNo',
+        7 + col_offset: 'PreOpenPrice',
+        8 + col_offset: 'AllotedQty',
+        9 + col_offset: 'Remark',
+        10 + col_offset: 'Amount',
+    })
+    
+    Data, sort_col, sort_dir = apply_global_sorting(Data, request, sort_mapping_list)
+    
+    total_count = len(Data)
     if page_size == 'All' or not page_size:
-        display_page_size = max(total_count, 1)  # never zero
+        display_page_size = max(total_count, 1)
     else:
         try:
             display_page_size = int(page_size)
@@ -8692,94 +10591,22 @@ def Billing(request, IPOid):
             display_page_size = 50
         if display_page_size <= 0:
             display_page_size = 50
-    paginator = Paginator(range(total_count), display_page_size)
-
-    # Get current page number and calculate start/end indices safely
-    page_number = request.GET.get('page','1')
+            
+    paginator = Paginator(Data, display_page_size)
+    page_number = request.GET.get('page', '1')
     page_obj = paginator.get_page(page_number)
-    start_index_raw = page_obj.start_index() - 1
-    start_index = 0 if start_index_raw < 0 else start_index_raw
-    end_index = page_obj.end_index()
-    if end_index is None:
-        end_index = 0
-
-    entry_total_amount = 0
-
-    if start_index < entry_count:
-        if entry_count != 0 :
-            entry_end = min(end_index, entry_count)
-            entry_page_data = entry[start_index:entry_end]
     
-            # for order_detail in entry_page_data:
-            #     entry_toatal_amount = entry_toatal_amount + order_detail.Amount
-            #     entry_data = {
-            #         'id':order_detail.id,
-            #         'OrderGroup': order_detail.Order.OrderGroup,
-            #         'OrderCategory': order_detail.Order.OrderCategory,
-            #         'InvestorType': order_detail.Order.InvestorType,
-            #         'OrderType': order_detail.Order.OrderType,
-            #         'Rate': order_detail.Order.Rate,
-            #         'Method': order_detail.Order.Method,
-            #         'PANNo': order_detail.OrderDetailPANNo.PANNo if (order_detail.OrderDetailPANNo and order_detail.OrderDetailPANNo.PANNo is not None) else '',   
-            #         'PreOpenPrice': order_detail.PreOpenPrice ,
-            #         'AllotedQty': float(order_detail.AllotedQty) if (order_detail.AllotedQty is not None) else '',
-            #         'Amount': order_detail.Amount,
-            #         # Add other fields as needed
-            #     }
-            #     Data.append(entry_data)
-            entry_total_amount = 0
-            Data = []
-
-            for row in entry_page_data:
-                entry_total_amount += row["Amount"]
-
-                entry_data = {
-                    "id": row["id"],
-                    "OrderGroup": row["Order__OrderGroup__GroupName"],
-                    "OrderCategory": row["Order__OrderCategory"],
-                    "InvestorType": row["Order__InvestorType"],
-                    "OrderType": row["Order__OrderType"],
-                    "Rate": row["Order__Rate"],
-                    "Method": row["Order__Method"],
-                    "PANNo": row["OrderDetailPANNo__PANNo"] or "",
-                    "PreOpenPrice": row["PreOpenPrice"],
-                    "AllotedQty": float(row["AllotedQty"]) if row["AllotedQty"] is not None else "",
-                    "Amount": row["Amount"],
-                    "Remark": format_remark(row["Order__remark"]) or "-",
-                }
-                Data.append(entry_data)
-        
-    if end_index > entry_count:
-        if order_count != 0 :
-            order_start = max(0, start_index - entry_count)
-            order_end = end_index - entry_count
-            order_page_data = order[order_start:order_end]
-
-            for order_detail in order_page_data:
-                entry_total_amount = entry_total_amount + order_detail.Amount
-                order_data = {
-                    'id':order_detail.id,
-                    'OrderGroup': order_detail.OrderGroup,
-                    'OrderCategory': order_detail.OrderCategory,
-                    'InvestorType': order_detail.InvestorType,
-                    'OrderType': order_detail.OrderType,
-                    'Rate': order_detail.Rate,
-                    'Method': order_detail.Method,
-                    'PANNo': '-',   
-                    'PreOpenPrice': IPO.PreOpenPrice,
-                    'AllotedQty': float(order_detail.Quantity),
-                    'Amount': order_detail.Amount,
-                    'Remark': format_remark(order_detail.remark) or "-",
-                }
-                Data.append(order_data)
-
-    # if Data:
-    # if entry is not None and entry.exists():
-    df = pd.DataFrame.from_records(Data)
+    df = pd.DataFrame.from_records(page_obj.object_list if page_obj.object_list else [])
+    
+    if not df.empty and "Amount" in df.columns:
+        entry_total_amount = pd.to_numeric(df["Amount"], errors='coerce').sum()
+    else:
+        entry_total_amount = 0
     if "InvestorType" in df.columns:
         df = df.sort_values(by="InvestorType", key=lambda x: x == "PREMIUM").reset_index(drop=True)
+    html_table = "<table >\n"
     html_table = "<thead><tr style='text-align: center;'>"
-    html_table += "<th><input type='checkbox' id='select-all-billing'></th>"
+    html_table += "<th><input type='checkbox' id='select-all-billing' onclick='event.stopPropagation();'></th>"
     html_table += "<th>Group</th>"
     html_table += "<th>Order Category</th>"
     html_table += "<th>Premium Strike Price</th>"
@@ -8799,7 +10626,7 @@ def Billing(request, IPOid):
     for i, row in df.iterrows():
         html_table += "<tr style='text-align: center;'>"
         html_table += f"<td><input type='checkbox' class='billing-row-checkbox' value='{row.id}'></td>"
-        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{row.OrderGroup}','All','All')\" title=\"Double-click to filter by this Group\">{row.OrderGroup}</td>"
+        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{escapejs(row.OrderGroup)}','All','All')\" title=\"Double-click to filter by this Group\">{escape(row.OrderGroup)}</td>"
         html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','{row.OrderCategory}','All')\" title=\"Double-click to filter by this Order Category\">{row.OrderCategory}</td>"
         if row.OrderCategory != 'Premium':
             method = str(row.Method) if (row.Method and str(row.Method).lower() not in ('nan', 'none', '')) else 'Application'
@@ -8819,7 +10646,7 @@ def Billing(request, IPOid):
         
         html_table += f"<td>{row.OrderType}</td>"
         html_table += f"<td>{row.Rate}</td>"
-        html_table += f"<td>{row.PANNo}</td>"
+        html_table += f"<td>{escape(row.PANNo)}</td>"
         pre_open_price = row.PreOpenPrice if row.PreOpenPrice != 0.0 else IPO.PreOpenPrice
         if row.OrderCategory != 'Premium' and row.InvestorType != 'OPTIONS':
             html_table += f"<td><a href='#' style='color: #007bff;' data-id='{row.id}' data-preopen-price='{pre_open_price}' data-action-url='{action_url}' data-toggle='modal' data-target='#edit-modal'> {pre_open_price} </a></td>"
@@ -8833,8 +10660,8 @@ def Billing(request, IPOid):
             formatted_qty = row.AllotedQty
         html_table += f"<td>{formatted_qty}</td>"
      
-        safe_remark = row.Remark.replace("'", "\\'").replace('"', '&quot;') if row.Remark else ""
-        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ str(row.Remark) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
+        safe_remark = escape(row.Remark) if row.Remark else ""
+        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
 
         try:
             amt_val = float(row.Amount)
@@ -8845,7 +10672,7 @@ def Billing(request, IPOid):
         html_table += "</tr>\n"
     
     html_table += "</tbody>"
-    html_table += "<tfoot><tr>"
+    html_table += "<tfoot style='white-space: nowrap;'><tr>"
     html_table += "<th>Total</th>"
     html_table += "<td style='text-align: center;'></td>"
     html_table += "<td style='text-align: center;'></td>"
@@ -8860,6 +10687,7 @@ def Billing(request, IPOid):
     html_table += "<td style='text-align: center;'></td>"
     html_table += f"<th style='text-align: center;'>{float_format.format(entry_total_amount)}</th>"
     html_table += "</tr></tfoot>"
+    html_table += "</table>"
 
     # if entry is not None and entry.exists():
     #     for i, row in df.iterrows():
@@ -8904,7 +10732,7 @@ def Billing(request, IPOid):
     #             </div> 
     #         """
 
-    return render(request, 'Billing.html', {'Group': Group.order_by('GroupName'),'html_table':html_table,'select': IPOTypefilterList, 'select2': InvestorTypeFilterList,"total": "{:.0f}".format(total),'Groupfilter': Groupfilter, "IPOName": IPO, 'IPOTypefilter': IPOTypefilter, 'InvestorTypeFilter': InvestorTypeFilter,  "IPO": IPO, "IPOid": IPOid,'page_obj': page_obj,'Billing_page_size':page_size, 'SearchQuery': SearchQuery})
+    return render(request, 'Billing.html', {'Group': Group.order_by('GroupName'),'html_table':html_table,'select': available_categories, 'select2': available_investor_types, 'available_categories': available_categories, 'available_investor_types': available_investor_types, "total": "{:.0f}".format(total),'Groupfilter': Groupfilter, "IPOName": IPO, 'IPOTypefilter': IPOTypefilter, 'InvestorTypeFilter': InvestorTypeFilter,  "IPO": IPO, "IPOid": IPOid,'page_obj': page_obj,'Billing_page_size':page_size, 'SearchQuery': SearchQuery, 'sort_col': sort_col, 'sort_dir': sort_dir})
 
 @allowed_users(allowed_roles=['Broker'])
 def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
@@ -8958,8 +10786,14 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
             Q(OrderCategory="Premium") | Q(OrderCategory="CALL") | Q(OrderCategory="PUT")
         ).select_related('OrderGroup')
 
-    IPOTypefilterList = {'Kostak', 'Subject To','CALL','PUT','Premium'}
-    InvestorTypeFilterList = {'RETAIL','SHNI','BHNI','OPTIONS','PREMIUM'}
+    if request.user.groups.all()[0].name == 'Broker':
+        billing_orders = Order.objects.filter(user=userid, OrderIPOName_id=IPOid)
+    else:
+        billing_orders = Order.objects.filter(user=userid, OrderIPOName_id=IPOid, OrderGroup_id=request.user.Group_id)
+
+    Group, available_categories, available_investor_types = get_dynamic_filter_options(
+        billing_orders, userid, Groupfilter, IPOTypefilter, InvestorTypeFilter
+    )
 
     SearchQuery = request.POST.get('SearchQuery', '').strip()
     if not SearchQuery:
@@ -8976,10 +10810,18 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
     if is_valid_queryparam(InvestorTypeFilter) and InvestorTypeFilter != 'All':
         entry = entry.filter(Order__InvestorType=InvestorTypeFilter)
         order = order.filter(InvestorType=InvestorTypeFilter)
+    # /<IPOid>/Billing/<group>/<category>/<investor>/<rate>: the optional last part filters by rate
+    rate_value = unquote(str(Rate)) if Rate is not None else 'All'
+    if rate_value not in ('All', 'None', '') and is_valid_queryparam(rate_value):
+        try:
+            rate_number = float(rate_value)
+        except ValueError:
+            rate_number = None
+        if rate_number is not None:
+            entry = entry.filter(Order__Rate=rate_number)
+            order = order.filter(Rate=rate_number)
 
     if SearchQuery:
-        from django.db.models.functions import Cast
-        from django.db.models import CharField
 
         entry = entry.annotate(
             rate_str=Cast('Order__Rate', CharField()),
@@ -9023,9 +10865,50 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
     Total = Total1['Amount__sum'] or 0
     total = totalorder + Total
 
+    req_data = request.POST if request.method == "POST" else request.GET
+    sort_col = req_data.get('sort_col', '')
+    sort_dir = req_data.get('sort_dir', 'asc')
+
+    sort_mapping_entry = {
+        1: 'Order__OrderGroup__GroupName',
+        2: 'Order__OrderCategory',
+        3: 'Order__Method',
+    }
+    sort_mapping_order = {
+        1: 'OrderGroup__GroupName',
+        2: 'OrderCategory',
+        3: 'Method',
+    }
+    col_offset = 0
+    if IPOName.IPOType == "MAINBOARD":
+        sort_mapping_entry[4] = 'Order__InvestorType'
+        sort_mapping_order[4] = 'InvestorType'
+        col_offset = 1
+        
+    sort_mapping_entry.update({
+        4 + col_offset: 'Order__OrderType',
+        5 + col_offset: 'Order__Rate',
+        6 + col_offset: 'OrderDetailPANNo__PANNo',
+        7 + col_offset: 'PreOpenPrice',
+        8 + col_offset: 'AllotedQty',
+        9 + col_offset: 'Order__remark',
+        10 + col_offset: 'Amount',
+    })
+    
+    sort_mapping_order.update({
+        4 + col_offset: 'OrderType',
+        5 + col_offset: 'Rate',
+        8 + col_offset: 'Quantity',
+        9 + col_offset: 'remark',
+        10 + col_offset: 'Amount',
+    })
+
+    entry, sort_col, sort_dir = apply_global_sorting(entry, request, sort_mapping_entry)
+    order, _, _ = apply_global_sorting(order, request, sort_mapping_order)
+
     page_obj = None
     try:
-        page_size = request.POST.get('Billing_page_size')
+        page_size = request.POST.get('Billing_page_size') or request.GET.get('Billing_page_size')
         if page_size != '' and page_size != None:
             request.session['Billing_page_size'] = page_size
         else:
@@ -9038,58 +10921,11 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
 
     entry_total_amount = 0
 
-    entry_count = entry.count() if entry else 0
-    order_count = order.count() if order else 0
-    total_count = entry_count + order_count
-
-    # page_size = page_size if page_size != 'All' else total_count
-    # Safe per-page calculation (never 0)
-    if page_size == 'All':
-        display_page_size = total_count if total_count > 0 else 1
-    else:
-        try:
-            display_page_size = int(page_size)
-        except Exception:
-            display_page_size = 50
-        if display_page_size <= 0:
-            display_page_size = 1
-
-    paginator = Paginator(range(total_count), display_page_size)
-
-    # Get current page number and calculate start/end indices
-    page_number = request.GET.get('page','1')
-    page_obj = paginator.get_page(page_number)
-    start_index = page_obj.start_index() - 1
-    end_index = page_obj.end_index()
+    # Fetch all data for global sorting
+    Data = []
     
-    entry_page_data = []
-    if start_index < entry_count:
-        if entry_count != 0 :
-            entry_end = min(end_index, entry_count)
-            entry_page_data = entry[start_index:entry_end]
-        
-        # for order_detail in entry_page_data:
-        #     entry_toatal_amount = entry_toatal_amount + order_detail.Amount
-        #     entry_data = {
-        #         'id':order_detail.id,
-        #         'OrderGroup': order_detail.Order.OrderGroup,
-        #         'OrderCategory': order_detail.Order.OrderCategory,
-        #         'InvestorType': order_detail.Order.InvestorType,
-        #         'OrderType': order_detail.Order.OrderType,
-        #         'Rate': order_detail.Order.Rate,
-        #         'Method': order_detail.Order.Method,
-        #         'PANNo': order_detail.OrderDetailPANNo.PANNo if (order_detail.OrderDetailPANNo and order_detail.OrderDetailPANNo.PANNo is not None) else '',   
-        #         'PreOpenPrice': order_detail.PreOpenPrice ,
-        #         'AllotedQty': float(order_detail.AllotedQty) if (order_detail.AllotedQty is not None) else '',
-        #         'Amount': order_detail.Amount,
-        #     }
-        #     Data.append(entry_data)
-        entry_total_amount = 0
-        Data = []
-
-        for row in entry_page_data:
-            entry_total_amount += row["Amount"]
-
+    if entry is not None:
+        for row in entry:
             entry_data = {
                 "id": row["id"],
                 "OrderGroup": row["Order__OrderGroup__GroupName"],
@@ -9105,37 +10941,73 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
                 "Remark": format_remark(row["Order__remark"]) or "-",
             }
             Data.append(entry_data)
-    
-
-    if end_index > entry_count:
-        if order_count != 0 :
-            order_start = max(0, start_index - entry_count)
-            order_end = end_index - entry_count
-            order_page_data = order[order_start:order_end]
-
-            for order_detail in order_page_data:
-                entry_total_amount = entry_total_amount + order_detail.Amount
-                order_data = {
-                    'id':order_detail.id,
-                    'OrderGroup': order_detail.OrderGroup,
-                    'OrderCategory': order_detail.OrderCategory,
-                    'InvestorType': order_detail.InvestorType,
-                    'OrderType': order_detail.OrderType,
-                    'Rate': order_detail.Rate,
-                    'Method': order_detail.Method,
-                    'PANNo': '-',   
-                    'PreOpenPrice': IPO.PreOpenPrice,
-                    'AllotedQty': float(order_detail.Quantity),
-                    'Amount': order_detail.Amount,
-                    'Remark': format_remark(order_detail.remark) or "-",
-                }
-                Data.append(order_data)
+            
+    if order is not None:
+        for order_detail in order:
+            order_data = {
+                'id': order_detail.id,
+                'OrderGroup': order_detail.OrderGroup.GroupName if hasattr(order_detail.OrderGroup, 'GroupName') else str(order_detail.OrderGroup),
+                'OrderCategory': order_detail.OrderCategory,
+                'InvestorType': order_detail.InvestorType,
+                'OrderType': order_detail.OrderType,
+                'Rate': order_detail.Rate,
+                'Method': order_detail.Method,
+                'PANNo': '-',   
+                'PreOpenPrice': IPO.PreOpenPrice,
+                'AllotedQty': float(order_detail.Quantity),
+                'Amount': order_detail.Amount,
+                'Remark': format_remark(order_detail.remark) or "-",
+            }
+            Data.append(order_data)
+            
+    # Sort the combined list
+    sort_mapping_list = {
+        1: 'OrderGroup',
+        2: 'OrderCategory',
+        3: 'Method',
+    }
+    col_offset = 0
+    if IPOName.IPOType == "MAINBOARD":
+        sort_mapping_list[4] = 'InvestorType'
+        col_offset = 1
         
-    df = pd.DataFrame.from_records(Data)
+    sort_mapping_list.update({
+        4 + col_offset: 'OrderType',
+        5 + col_offset: 'Rate',
+        6 + col_offset: 'PANNo',
+        7 + col_offset: 'PreOpenPrice',
+        8 + col_offset: 'AllotedQty',
+        9 + col_offset: 'Remark',
+        10 + col_offset: 'Amount',
+    })
+    
+    Data, sort_col, sort_dir = apply_global_sorting(Data, request, sort_mapping_list)
+    
+    total_count = len(Data)
+    if page_size == 'All' or not page_size:
+        display_page_size = max(total_count, 1)
+    else:
+        try:
+            display_page_size = int(page_size)
+        except:
+            display_page_size = 50
+        if display_page_size <= 0:
+            display_page_size = 50
+            
+    paginator = Paginator(Data, display_page_size)
+    page_number = request.GET.get('page', '1')
+    page_obj = paginator.get_page(page_number)
+    
+    df = pd.DataFrame.from_records(page_obj.object_list if page_obj.object_list else [])
+    if not df.empty and "Amount" in df.columns:
+        entry_total_amount = pd.to_numeric(df["Amount"], errors='coerce').sum()
+    else:
+        entry_total_amount = 0
     if "InvestorType" in df.columns:
         df = df.sort_values(by="InvestorType", key=lambda x: x == "PREMIUM").reset_index(drop=True)
+    html_table = "<table >\n"
     html_table = "<thead><tr style='text-align: center;'>"
-    html_table += "<th><input type='checkbox' id='select-all-billing'></th>"
+    html_table += "<th><input type='checkbox' id='select-all-billing' onclick='event.stopPropagation();'></th>"
     html_table += "<th>Group</th>"
     html_table += "<th>Order Category</th>"
     html_table += "<th>Premium Strike Price</th>"
@@ -9156,7 +11028,7 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
     for i, row in df.iterrows():
         html_table += "<tr style='text-align: center;'>"
         html_table += f"<td><input type='checkbox' class='billing-row-checkbox' value='{row.id}'></td>"
-        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{row.OrderGroup}','All','All')\" title=\"Double-click to filter by this Group\">{row.OrderGroup}</td>"
+        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{escapejs(row.OrderGroup)}','All','All')\" title=\"Double-click to filter by this Group\">{escape(row.OrderGroup)}</td>"
         html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','{row.OrderCategory}','All')\" title=\"Double-click to filter by this Order Category\">{row.OrderCategory}</td>"
         if row.OrderCategory != 'Premium':
             method = str(row.Method) if (row.Method and str(row.Method).lower() not in ('nan', 'none', '')) else 'Application'
@@ -9176,24 +11048,26 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
         
         html_table += f"<td>{row.OrderType}</td>"
         html_table += f"<td>{row.Rate}</td>"
-        html_table += f"<td>{row.PANNo}</td>"
+        html_table += f"<td>{escape(row.PANNo)}</td>"
         pre_open_price = row.PreOpenPrice if row.PreOpenPrice != 0.0 else IPO.PreOpenPrice
         if row.OrderCategory != 'Premium' and row.InvestorType != 'OPTIONS':
             html_table += f"<td><a href='#' style='color: #007bff;' data-id='{row.id}' data-preopen-price='{pre_open_price}' data-action-url='{action_url}' data-toggle='modal' data-target='#edit-modal'> {pre_open_price} </a></td>"
         else:
             html_table += f"<td>{pre_open_price}</td>"
         
-        safe_alloted_qty = float(row.AllotedQty) if pd.notna(row.AllotedQty) and row.AllotedQty != '' else 0.0
-        html_table += f"<td>{float_format.format(safe_alloted_qty)}</td>"
+        # Blank means not allotted yet; 0 means allotted nothing (same as the Billing view).
+        has_alloted_qty = pd.notna(row.AllotedQty) and row.AllotedQty != ''
+        formatted_qty = float_format.format(float(row.AllotedQty)) if has_alloted_qty else ""
+        html_table += f"<td>{formatted_qty}</td>"
      
-        safe_remark = row.Remark.replace("'", "\\'").replace('"', '&quot;') if row.Remark else ""
-        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ str(row.Remark) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
+        safe_remark = escape(row.Remark) if row.Remark else ""
+        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
 
         safe_amount = float(row.Amount) if pd.notna(row.Amount) and row.Amount != '' else 0.0
         html_table += f"<td>{float_format.format(safe_amount)}</td>"
         html_table += "</tr>\n"
     html_table += "</tbody>"
-    html_table += "<tfoot><tr>"
+    html_table += "<tfoot style='white-space: nowrap;'><tr>"
     html_table += "<th>Total</th>"
     html_table += "<td style='text-align: center;'></td>"
     html_table += "<td style='text-align: center;'></td>"
@@ -9210,6 +11084,7 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
     html_table += f"<th style='text-align: center;'>{float_format.format(safe_entry_total)}</th>"
 
     html_table += "</tr></tfoot>"
+    html_table += "</table>"
     
         # for i, row in df.iterrows():
         #     pre_open_price = row.PreOpenPrice if row.PreOpenPrice != 0.0 else IPO.PreOpenPrice
@@ -9253,7 +11128,7 @@ def FileterBilling(request, IPOid ,group,IPOType,InvestType, Rate='All'):
         #         </div> 
         #     """
 
-    return render(request, 'Billing.html', {'Group': Group,'html_table':html_table,'select': IPOTypefilterList, 'select2': InvestorTypeFilterList,"total": "{:.0f}".format(total),'Groupfilter': Groupfilter, "IPOName": IPO, 'IPOTypefilter': IPOTypefilter, 'InvestorTypeFilter': InvestorTypeFilter,  "IPO": IPO, "IPOid": IPOid,'page_obj': page_obj,'Billing_page_size':page_size, 'SearchQuery': SearchQuery})
+    return render(request, 'Billing.html', {'Group': Group.order_by('GroupName'),'html_table':html_table,'select': available_categories, 'select2': available_investor_types, 'available_categories': available_categories, 'available_investor_types': available_investor_types, "total": "{:.0f}".format(total),'Groupfilter': Groupfilter, "IPOName": IPO, 'IPOTypefilter': IPOTypefilter, 'InvestorTypeFilter': InvestorTypeFilter,  "IPO": IPO, "IPOid": IPOid,'page_obj': page_obj,'Billing_page_size':page_size, 'SearchQuery': SearchQuery, 'sort_col': sort_col, 'sort_dir': sort_dir})
 
 #client wise biling filter wise download fun
 @allowed_users(allowed_roles=['Broker'])
@@ -9308,7 +11183,11 @@ def exportGroupwise(request):
 
     Group = GroupDetail.objects.filter(user=request.user)
     IPO = CurrentIpoName.objects.filter(user=request.user)
-    response = HttpResponse(content_type='text/csv')
+    # The body written at the end of this view is an .xlsx workbook (see the ExcelWriter below and the
+    # "GroupWiseDashboard.xlsx" file name), but the response was declared as text/csv. A browser or
+    # download manager that trusts the declared type over the file name saved / opened it as CSV and
+    # showed binary garbage. Declare what is really sent.
+    response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
     grpname = []
     Collectionlist = []
@@ -9391,7 +11270,7 @@ def exportBillingFilterpdf(request, IPOid, group=None, IPOType=None, InvestorTyp
 
     # Create a centered title for your PDF
     styles = getSampleStyleSheet()
-    title = f"<u>{IPOName}</u>"
+    title = f"<u>{escape(str(IPOName))}</u>"
     centered_title = Paragraph(title, styles['Title'])
     centered_title.alignment = 1  # Center alignment
 
@@ -9490,6 +11369,17 @@ def exportBillingFilterpdf(request, IPOid, group=None, IPOType=None, InvestorTyp
     doc.build(elements)
     return response
 
+def _backup_safe_name(name):
+    """
+    An IPO name as it may appear in a download / zip-member file name.
+
+    "/" and "\\" are folder separators: in a file name they either break the download name or create
+    folders inside the zip. They are replaced by "-"; every other character is kept, so the file
+    names of IPOs without a slash are exactly what they were before.
+    """
+    return str(name).replace('/', '-').replace('\\', '-')
+
+
 @allowed_users(allowed_roles=['Broker'])
 def Backup(request,IPOid ):
 
@@ -9550,19 +11440,20 @@ def Backup(request,IPOid ):
     df2 = pd.DataFrame(data2,columns=data2Header)
 
 
-    with pd.ExcelWriter(f'{request.user}-{IPOName}-{datetime.now().strftime("%d-%m-%Y- %H-%M")}.xlsx', engine='xlsxwriter') as writer:
+    # The workbook is built in memory. It used to be written to a file named
+    # "<user>-<IPO name>-<time>.xlsx" in the server's working folder, read back and deleted:
+    #   - an IPO name with "/" (e.g. "A/B LTD") made that a path into a folder that does not exist
+    #     -> FileNotFoundError, HTTP 500, and that IPO could never be backed up;
+    #   - the name was rebuilt from the clock three times, so a backup that crossed a minute boundary
+    #     looked for a different file than it wrote;
+    #   - two downloads in the same minute shared one file.
+    workbook = BytesIO()
+    with pd.ExcelWriter(workbook, engine='xlsxwriter') as writer:
         df1.to_excel(writer, sheet_name='Sheet1', index=False)
         df2.to_excel(writer, sheet_name='Sheet2', index=False)
 
-    with open(f'{request.user}-{IPOName}-{datetime.now().strftime("%d-%m-%Y- %H-%M")}.xlsx', 'rb') as excel_file:
-        response = HttpResponse(excel_file.read(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        response['Content-Disposition'] = f'attachment; filename={IPOName} {datetime.now().strftime("%d-%m-%Y- %H-%M")} .xlsx'
-    
-    # Delete the Excel file from the server
-    file_path = f'{request.user}-{IPOName}-{datetime.now().strftime("%d-%m-%Y- %H-%M")}.xlsx'
-
-    if os.path.exists(file_path):
-        os.remove(file_path)
+    response = HttpResponse(workbook.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename={_backup_safe_name(IPOName)} {datetime.now().strftime("%d-%m-%Y- %H-%M")} .xlsx'
     return response
 
 @allowed_users(allowed_roles=['Broker'])
@@ -9570,12 +11461,16 @@ def AllIpoBackup(request):
     user = request.user
     IPOs = CurrentIpoName.objects.filter(user=user)
 
-    # Specify the common folder path where you want to save the client-specific folders
-    common_folder_path = 'path/to/common/folder'
-
-    # Create a common folder if it doesn't exist
-    if not os.path.exists(common_folder_path):
-        os.makedirs(common_folder_path)
+    # The zip is built in memory, one workbook per IPO added straight to it (see the end of the loop).
+    # Before, every workbook was written under the fixed folder 'path/to/common/folder', the zip was
+    # created INSIDE that same folder and then filled by walking the whole folder. That had three faults:
+    #   - the walk found the half-written zip itself, so each backup contained a broken copy of itself;
+    #   - the folder was shared by all brokers: two brokers backing up at the same time got each
+    #     other's workbooks in their zip, and the first to finish deleted the other's files;
+    #   - an IPO name with "/" crashed the write (a path into a folder that does not exist).
+    zip_buffer = BytesIO()
+    zipf = ZipFile(zip_buffer, 'w')
+    used_names = set()
 
     for IPO in IPOs:
         IPOid = IPO.id
@@ -9640,33 +11535,26 @@ def AllIpoBackup(request):
         df1 = pd.DataFrame(data1, columns=data1Header)
         df2 = pd.DataFrame(data2, columns=data2Header)
 
-        # Create a client-specific folder within the common folder
-        client_folder_path = os.path.join(common_folder_path, str(user))
-        if not os.path.exists(client_folder_path):
-            os.makedirs(client_folder_path)
+        # Same member name as before ("<user>-<IPO name>-<time>.xlsx"), with any slash in the IPO name
+        # replaced so it cannot create a folder inside the zip. Two IPOs whose names differ only by
+        # such a character ("A/B" and "A-B") would now collide, so a repeated name gets the IPO id.
+        file_name = f'{user}-{_backup_safe_name(current_IPO)}-{datetime.now().strftime("%d-%m-%Y- %H-%M")}.xlsx'
+        if file_name in used_names:
+            file_name = file_name[:-len('.xlsx')] + f' ({IPOid}).xlsx'
+        used_names.add(file_name)
 
-        file_name = f'{user}-{current_IPO}-{datetime.now().strftime("%d-%m-%Y- %H-%M")}.xlsx'
-        file_path = os.path.join(client_folder_path, file_name)
-
-        with pd.ExcelWriter(file_path, engine='xlsxwriter') as writer:
+        workbook = BytesIO()
+        with pd.ExcelWriter(workbook, engine='xlsxwriter') as writer:
             df1.to_excel(writer, sheet_name='Sheet1', index=False)
             df2.to_excel(writer, sheet_name='Sheet2', index=False)
+        zipf.writestr(file_name, workbook.getvalue())
 
-    # Provide a zip file containing all Excel files
+    # All workbooks are in: finish the zip and send it. Nothing was written to disk, so there is
+    # nothing to clean up.
+    zipf.close()
     zip_filename = f'backup_files-{datetime.now().strftime("%d-%m-%Y- %H-%M")}.zip'
-    zip_path = os.path.join(common_folder_path, zip_filename)
-    with ZipFile(zip_path, 'w') as zipf:
-        for root, dirs, files in os.walk(common_folder_path):
-            for file in files:
-                zipf.write(os.path.join(root, file), arcname=file)
-
-    # Provide the zip file for download
-    with open(zip_path, 'rb') as zip_file:
-        response = HttpResponse(zip_file.read(), content_type='application/zip')
-        response['Content-Disposition'] = f'attachment; filename={zip_filename}'
-
-    # Clean up: remove the common folder and its contents
-    shutil.rmtree(common_folder_path)
+    response = HttpResponse(zip_buffer.getvalue(), content_type='application/zip')
+    response['Content-Disposition'] = f'attachment; filename={zip_filename}'
 
     return response
 
@@ -9688,6 +11576,12 @@ def AccountingBackup(request):
             str(e.amount),
             e.remark or "",
             local_dt.strftime("%d-%m-%y %H:%M:%S"),
+            # Entries deleted on the Accounting page are only soft-deleted (is_deleted=True, they can be
+            # restored), so they are still in this query. Without this column a deleted payment looked
+            # exactly like a live one in the backup, and anyone adding up the sheet counted money that
+            # is no longer in the ledger. The rows are kept (a backup should not lose restorable data)
+            # but are now marked. The column is added at the END so the first six keep their positions.
+            "Deleted" if e.is_deleted else "Active",
         ]
         if ipo_name not in ipo_dict:
             ipo_dict[ipo_name] = []
@@ -9699,7 +11593,7 @@ def AccountingBackup(request):
 
     df_accounting = pd.DataFrame(
         accounting_rows,
-        columns=["IPO Name", "Group Name", "Amount Type", "Amount", "Remark", "Date Time"],
+        columns=["IPO Name", "Group Name", "Amount Type", "Amount", "Remark", "Date Time", "Status"],
     )
 
     # --- Build Accounting Logs rows ---
@@ -9754,6 +11648,15 @@ def AccountingBackup(request):
 
 #app buy-sell panding pan download fun
 # @allowed_users(allowed_roles=['Broker', 'Customer'])
+def _order_detail_filename(ipo, group):
+    """Content-Disposition of an Order Detail CSV: IPO-OrderDetail-<chosen group, or All records>."""
+    group = group if group not in (None, "None", "All") else "All records"
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', '_', f"{ipo}-OrderDetail-{group}.csv")
+    if name.isascii():
+        return f'attachment; filename="{name}"'
+    return f"attachment; filename*=UTF-8''{quote(name)}"
+
+
 def export(request, IPOid, OrderType, group=None, IPOType=None, InvestorType=None, OrderDate=None, OrderTime=None, Rate='All'):
     group=unquote(group)
     IPOType=unquote(IPOType)
@@ -9776,10 +11679,16 @@ def export(request, IPOid, OrderType, group=None, IPOType=None, InvestorType=Non
             IPOName = CurrentIpoName.objects.get(
                 id=IPOid, user=request.user.Broker_id)
             if group != "None" and group != 'All':
-                gid = GroupDetail.objects.get(id=request.user.Group_id).id
+                own = GroupDetail.objects.get(id=request.user.Group_id)
+                gid, group = own.id, own.GroupName
                 entry = entry.filter(Order__OrderGroup_id=gid)
     except:
-        user = request.session[f'link_owner_{IPOid}']
+        # This fallback is meant for a guest who opened a share link (the link stores its owner in the
+        # session). A logged-in broker asking for an IPO / group that is not theirs also lands here,
+        # and has no such session key: that used to be a KeyError -> HTTP 500. It is simply "not found".
+        user = request.session.get(f'link_owner_{IPOid}')
+        if user is None:
+            raise Http404("IPO or group not found")
         IPOName = CurrentIpoName.objects.get(id=IPOid, user=user)
         entry = OrderDetail.objects.filter(
                 user=user, Order__OrderIPOName_id=IPOid)
@@ -9811,7 +11720,11 @@ def export(request, IPOid, OrderType, group=None, IPOType=None, InvestorType=Non
     if Rate != 'None' and Rate != 'All' and is_valid_queryparam(Rate):
         entry = entry.filter(Order__Rate=float(Rate))
 
-    for member in entry.filter(OrderDetailPANNo_id=None).values_list('Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType', 'Order__Rate', 'OrderDetailPANNo__PANNo', 'OrderDetailPANNo__Name', 'AllotedQty', 'DematNumber', 'ApplicationNumber', 'Order__OrderDate', 'Order__OrderTime', 'Order__remark'):
+    # Exclude settled / squared-off records
+    owner = user if has_session_access else (request.user if request.user.groups.all()[0].name == 'Broker' else request.user.Broker_id)
+    settled_ids = get_squared_off_ids(entry, owner, IPOid, OrderType, group=group, category=IPOType, investor=InvestorType)
+
+    for member in entry.filter(OrderDetailPANNo_id=None).exclude(id__in=settled_ids).values_list('Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType', 'Order__Rate', 'OrderDetailPANNo__PANNo', 'OrderDetailPANNo__Name', 'AllotedQty', 'DematNumber', 'ApplicationNumber', 'Order__OrderDate', 'Order__OrderTime', 'Order__remark'):
         List = list(member)
         List[9] = str(List[9].strftime('%d/%m/%Y'))
         List[11] = format_remark(List[11]) or "-"
@@ -9820,103 +11733,83 @@ def export(request, IPOid, OrderType, group=None, IPOType=None, InvestorType=Non
         member = tuple(List)
         writer.writerow(member)
 
-    response['Content-Disposition'] = f'attachment; filename="{IPOName}-OrderDetail.csv"'
+    response['Content-Disposition'] = _order_detail_filename(IPOName, group)
 
     return response
 
-@allowed_users(allowed_roles=['Broker', 'Customer'])
-def Group_wise_export(request, IPOid, OrderType, IPOType=None, InvestorType=None, OrderDate=None, OrderTime=None,Rate='All'):
+def _group_wise_zip(request, IPOid, OrderType, IPOType, InvestorType, OrderDate, OrderTime, Rate,
+                    pending_only, use_rate, empty_remark):
+    """The zip of one CSV per group for Group_wise_export (pending applications only, rate filter) and
+    Group_wise_exportall (every application). A group gets a file when it has any application matching the
+    filters; the file holds that group's pending rows (pending_only) or all of them.
+
+    Two queries for the whole IPO instead of ~3 per group, and the date / time filter is converted once (it was
+    converted again inside the per-group loop: from the 2nd group on the date was mangled and the export
+    answered 500)."""
     IPOType = unquote(IPOType) if IPOType else 'All'
     InvestorType = unquote(InvestorType) if InvestorType else 'All'
 
-    # Get IPOName
-    if request.user.groups.all()[0].name == 'Broker':
+    is_broker = request.user.groups.all()[0].name == 'Broker'
+    if is_broker:
         iponame_obj = CurrentIpoName.objects.get(id=IPOid, user=request.user)
-        all_groups = GroupDetail.objects.filter(user=request.user,)
+        all_groups = list(GroupDetail.objects.filter(user=request.user).order_by('id'))
+        owner = request.user
     else:
-        # Assuming customers only see their assigned group's data
+        # customers only see their own group's data
         iponame_obj = CurrentIpoName.objects.get(id=IPOid, user=request.user.Broker_id)
-        all_groups = GroupDetail.objects.filter(id=request.user.Group_id)
+        all_groups = list(GroupDetail.objects.filter(id=request.user.Group_id).order_by('id'))
+        owner = request.user.Broker_id
 
-    # Create a temporary directory to store CSV files
-    temp_dir_name = f'ipo_group_exports_{datetime.now().strftime("%Y%m%d%H%M%S")}'
-    temp_dir_path = os.path.join('/tmp', temp_dir_name) # Using /tmp for temporary files, consider a more robust path for production
-    os.makedirs(temp_dir_path, exist_ok=True)
+    entry = OrderDetail.objects.filter(user=owner, Order__OrderIPOName_id=IPOid, Order__OrderType=OrderType,
+                                       Order__OrderGroup__in=all_groups)
+    if OrderDate != None and OrderDate != 'None':
+        entry = entry.filter(Order__OrderDate=OrderDate[0:4] + '-' + OrderDate[4:6] + '-' + OrderDate[6:8])
+    if OrderTime != None and OrderTime != 'None':
+        entry = entry.filter(Order__OrderTime=OrderTime[0:2] + ':' + OrderTime[2:4] + ':' + OrderTime[4:6])
+    if IPOType != "None" and IPOType != 'All':
+        entry = entry.filter(Order__OrderCategory=IPOType)
+    if InvestorType != "None" and InvestorType != 'All':
+        entry = entry.filter(Order__InvestorType=InvestorType)
+    if use_rate and Rate != 'None' and Rate != 'All' and is_valid_queryparam(Rate):
+        entry = entry.filter(Order__Rate=float(Rate))
 
-    csv_files_to_zip = []
+    groups_with_rows = set(entry.values_list('Order__OrderGroup_id', flat=True).distinct())
+    rows_by_group = defaultdict(list)
+    rows = entry.filter(OrderDetailPANNo_id=None) if pending_only else entry
+    for member in rows.order_by('Order__OrderGroup_id', 'id').values_list(
+            'Order__OrderGroup_id', 'Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType',
+            'Order__Rate', 'OrderDetailPANNo__PANNo', 'OrderDetailPANNo__Name', 'AllotedQty', 'DematNumber',
+            'ApplicationNumber', 'Order__OrderDate', 'Order__OrderTime', 'Order__remark'):
+        List = list(member[1:])
+        if List[9]:  # OrderDate
+            List[9] = str(List[9].strftime('%d/%m/%Y'))
+        if List[7]:  # DematNumber: keep it text in Excel
+            List[7] = "'" + str(List[7])
+        List[11] = format_remark(List[11]) or empty_remark
+        rows_by_group[member[0]].append(List)
 
-    for group in all_groups:
-        entry = OrderDetail.objects.filter(
-            Order__OrderIPOName_id=IPOid,
-            Order__OrderType=OrderType,
-            Order__OrderGroup=group
-        )
-
-        if request.user.groups.all()[0].name == 'Broker':
-            entry = entry.filter(user=request.user)
-        else:
-            entry = entry.filter(user=request.user.Broker_id)
-
-        # Apply additional filters if provided
-        if OrderDate != None and OrderDate != 'None':
-            OrderDate = OrderDate[0:4] + '-' + OrderDate[4:6] + '-' + OrderDate[6:8]
-            entry = entry.filter(Order__OrderDate=OrderDate)
-
-        if OrderTime != None and OrderTime != 'None':
-            OrderTime = OrderTime[0:2] + ':' + OrderTime[2:4] + ':' + OrderTime[4:6]
-            entry = entry.filter(Order__OrderTime=OrderTime)
-    
-        if IPOType != "None" and IPOType != 'All':
-            entry = entry.filter(Order__OrderCategory=IPOType)
-        if InvestorType != "None" and InvestorType != 'All':
-            entry = entry.filter(Order__InvestorType=InvestorType)
-        if Rate != 'None' and Rate != 'All' and is_valid_queryparam(Rate):
-            entry = entry.filter(Order__Rate=float(Rate))
-
-        if entry.exists():
-            # Create a CSV in memory
+    zip_filename = f'{iponame_obj.IPOName}_GroupWiseOrders_{datetime.now().strftime("%Y%m%d%H%M")}.zip'
+    buffer = io.BytesIO()
+    with ZipFile(buffer, 'w') as zipf:
+        for group in all_groups:
+            if group.id not in groups_with_rows:
+                continue
             output = io.StringIO()
             writer = csv.writer(output)
-
-            # Write header
             writer.writerow(['Group', 'Order Category', 'Investor Type', 'Rate', 'PAN No',
                              'Client Name', 'Alloted Qty', 'Demat Number', 'Application Number', 'Order Date', 'Order Time', 'Remark'])
+            writer.writerows(rows_by_group.get(group.id, []))
+            zipf.writestr(f'{iponame_obj.IPOName}_{group.GroupName}.csv', output.getvalue())
 
-            # Write data rows
-            for member in entry.filter(OrderDetailPANNo_id=None).values_list('Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType', 'Order__Rate', 'OrderDetailPANNo__PANNo', 'OrderDetailPANNo__Name', 'AllotedQty', 'DematNumber', 'ApplicationNumber', 'Order__OrderDate', 'Order__OrderTime', 'Order__remark'):
-                List = list(member)
-                if List[9]: # Check if OrderDate is not None
-                    List[9] = str(List[9].strftime('%d/%m/%Y'))
-                if List[7]: # Check if DematNumber is not None/empty
-                    List[7] = "'" + str(List[7]) # Ensure it's a string before prepending "'"
-                List[11] = format_remark(List[11]) or "-"
-                writer.writerow(List)
-
-            # Save the in-memory CSV to a temporary file
-            csv_filename = f'{iponame_obj.IPOName}_{group.GroupName}.csv'
-            csv_filepath = os.path.join(temp_dir_path, csv_filename)
-            with open(csv_filepath, 'w', newline='', encoding='utf-8') as f:
-                f.write(output.getvalue())
-            csv_files_to_zip.append(csv_filepath)
-
-    # Create a zip file
-    zip_filename = f'{iponame_obj.IPOName}_GroupWiseOrders_{datetime.now().strftime("%Y%m%d%H%M")}.zip'
-    zip_filepath = os.path.join('/tmp', zip_filename) # Using /tmp for temporary files, adjust as needed
-
-    with ZipFile(zip_filepath, 'w') as zipf:
-        for file_path in csv_files_to_zip:
-            zipf.write(file_path, arcname=os.path.basename(file_path))
-
-    # Provide the zip file for download
-    with open(zip_filepath, 'rb') as zf:
-        response = HttpResponse(zf.read(), content_type='application/zip')
-        response['Content-Disposition'] = f'attachment; filename={zip_filename}'
-
-    # Clean up: remove the temporary directory and the zip file
-    shutil.rmtree(temp_dir_path)
-    os.remove(zip_filepath)
-
+    response = HttpResponse(buffer.getvalue(), content_type='application/zip')
+    response['Content-Disposition'] = f'attachment; filename={zip_filename}'
     return response
+
+
+@allowed_users(allowed_roles=['Broker', 'Customer'])
+def Group_wise_export(request, IPOid, OrderType, IPOType=None, InvestorType=None, OrderDate=None, OrderTime=None,Rate='All'):
+    return _group_wise_zip(request, IPOid, OrderType, IPOType, InvestorType, OrderDate, OrderTime, Rate,
+                           pending_only=True, use_rate=True, empty_remark='-')
 
 #app buy-sell all pan download fun
 # @allowed_users(allowed_roles=['Broker', 'Customer'])
@@ -9942,10 +11835,16 @@ def exportall(request, IPOid, OrderType, group=None, IPOType=None, InvestorType=
             IPOName = CurrentIpoName.objects.get(
                 id=IPOid, user=request.user.Broker_id)
             if group != "None" and group != 'All':
-                gid = GroupDetail.objects.get(id=request.user.Group_id).id
+                own = GroupDetail.objects.get(id=request.user.Group_id)
+                gid, group = own.id, own.GroupName
                 entry = entry.filter(Order__OrderGroup_id=gid)
     except:
-        user = request.session[f'link_owner_{IPOid}']
+        # This fallback is meant for a guest who opened a share link (the link stores its owner in the
+        # session). A logged-in broker asking for an IPO / group that is not theirs also lands here,
+        # and has no such session key: that used to be a KeyError -> HTTP 500. It is simply "not found".
+        user = request.session.get(f'link_owner_{IPOid}')
+        if user is None:
+            raise Http404("IPO or group not found")
         IPOName = CurrentIpoName.objects.get(id=IPOid, user=user)
         entry = OrderDetail.objects.filter(
                 user=user, Order__OrderIPOName_id=IPOid)
@@ -9978,6 +11877,15 @@ def exportall(request, IPOid, OrderType, group=None, IPOType=None, InvestorType=
     if Rate != 'None' and Rate != 'All' and is_valid_queryparam(Rate):
         entry = entry.filter(Order__Rate=float(Rate))
     
+    # the Excel button of an allotment box: that box's rows, under the Remark filter the table follows too
+    box = request.GET.get('AllotmentFilter')
+    if box in ALLOTMENT_BOXES and not has_session_access:
+        entry = entry.filter(_allotment_box_q(box, request.session.get(f'pan_errors:{IPOid}:{OrderType}', [])))
+        remark = request.GET.get('RemarkFilterValue')
+        if remark and remark != 'All':
+            raws = [raw for raw in entry.values_list('Order__remark', flat=True).distinct() if format_remark(raw) == remark]
+            entry = entry.filter(remark_in_q('Order__remark', raws) if raws else Q(Order__remark__icontains=remark))
+
     entry = entry.order_by('Order__OrderGroup__GroupName', 'Order__Rate')
     for member in entry.filter().values_list('Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType','Order__Rate', 'OrderDetailPANNo__PANNo', 'OrderDetailPANNo__Name', 'AllotedQty','DematNumber', 'ApplicationNumber', 'Order__OrderDate', 'Order__OrderTime', 'Order__remark'):
         List = list(member)
@@ -9987,117 +11895,70 @@ def exportall(request, IPOid, OrderType, group=None, IPOType=None, InvestorType=
             List[7] = "'" + List[7]
         member = tuple(List)
         writer.writerow(member)
-    response['Content-Disposition'] = f'attachment; filename="{IPOName}-OrderDetail-AllRecords.csv"'
+    response['Content-Disposition'] = _order_detail_filename(IPOName, group)
 
     return response
 
 @allowed_users(allowed_roles=['Broker', 'Customer'])
 def Group_wise_exportall(request, IPOid, OrderType, IPOType=None, InvestorType=None, OrderDate=None, OrderTime=None,Rate='All'):
-    IPOType = unquote(IPOType) if IPOType else 'All'
-    InvestorType = unquote(InvestorType) if InvestorType else 'All'
-
-    # Get IPOName
-    if request.user.groups.all()[0].name == 'Broker':
-        iponame_obj = CurrentIpoName.objects.get(id=IPOid, user=request.user)
-        all_groups = GroupDetail.objects.filter(user=request.user,)
-    else:
-        # Assuming customers only see their assigned group's data
-        iponame_obj = CurrentIpoName.objects.get(id=IPOid, user=request.user.Broker_id)
-        all_groups = GroupDetail.objects.filter(id=request.user.Group_id)
-
-    # Create a temporary directory to store CSV files
-    temp_dir_name = f'ipo_group_exports_{datetime.now().strftime("%Y%m%d%H%M%S")}'
-    temp_dir_path = os.path.join('/tmp', temp_dir_name) # Using /tmp for temporary files, consider a more robust path for production
-    os.makedirs(temp_dir_path, exist_ok=True)
-
-    csv_files_to_zip = []
-
-    for group in all_groups:
-        entry = OrderDetail.objects.filter(
-            Order__OrderIPOName_id=IPOid,
-            Order__OrderType=OrderType,
-            Order__OrderGroup=group
-        )
-
-        if request.user.groups.all()[0].name == 'Broker':
-            entry = entry.filter(user=request.user)
-        else:
-            entry = entry.filter(user=request.user.Broker_id)
-
-        # Apply additional filters if provided
-        if OrderDate != None and OrderDate != 'None':
-            OrderDate = OrderDate[0:4] + '-' + OrderDate[4:6] + '-' + OrderDate[6:8]
-            entry = entry.filter(Order__OrderDate=OrderDate)
-
-        if OrderTime != None and OrderTime != 'None':
-            OrderTime = OrderTime[0:2] + ':' + OrderTime[2:4] + ':' + OrderTime[4:6]
-            entry = entry.filter(Order__OrderTime=OrderTime)
-    
-        if IPOType != "None" and IPOType != 'All':
-            entry = entry.filter(Order__OrderCategory=IPOType)
-        if InvestorType != "None" and InvestorType != 'All':
-            entry = entry.filter(Order__InvestorType=InvestorType)
-
-        if entry.exists():
-            # Create a CSV in memory
-            output = io.StringIO()
-            writer = csv.writer(output)
-
-            # Write header
-            writer.writerow(['Group', 'Order Category', 'Investor Type', 'Rate', 'PAN No',
-                             'Client Name', 'Alloted Qty', 'Demat Number', 'Application Number', 'Order Date', 'Order Time', 'Remark'])
-
-            # Write data rows
-            for member in entry.values_list('Order__OrderGroup__GroupName', 'Order__OrderCategory', 'Order__InvestorType', 'Order__Rate', 'OrderDetailPANNo__PANNo', 'OrderDetailPANNo__Name', 'AllotedQty', 'DematNumber', 'ApplicationNumber', 'Order__OrderDate', 'Order__OrderTime', 'Order__remark'):
-                List = list(member)
-                if List[9]: # Check if OrderDate is not None
-                    List[9] = str(List[9].strftime('%d/%m/%Y'))
-                if List[7]: # Check if DematNumber is not None/empty
-                    List[7] = "'" + str(List[7]) # Ensure it's a string before prepending "'"
-                
-                List[11] = format_remark(List[11]) or ''
-                writer.writerow(List)
-
-            # Save the in-memory CSV to a temporary file
-            csv_filename = f'{iponame_obj.IPOName}_{group.GroupName}.csv'
-            csv_filepath = os.path.join(temp_dir_path, csv_filename)
-            with open(csv_filepath, 'w', newline='', encoding='utf-8') as f:
-                f.write(output.getvalue())
-            csv_files_to_zip.append(csv_filepath)
-
-    # Create a zip file
-    zip_filename = f'{iponame_obj.IPOName}_GroupWiseOrders_{datetime.now().strftime("%Y%m%d%H%M")}.zip'
-    zip_filepath = os.path.join('/tmp', zip_filename) # Using /tmp for temporary files, adjust as needed
-
-    with ZipFile(zip_filepath, 'w') as zipf:
-        for file_path in csv_files_to_zip:
-            zipf.write(file_path, arcname=os.path.basename(file_path))
-
-    # Provide the zip file for download
-    with open(zip_filepath, 'rb') as zf:
-        response = HttpResponse(zf.read(), content_type='application/zip')
-        response['Content-Disposition'] = f'attachment; filename={zip_filename}'
-
-    # Clean up: remove the temporary directory and the zip file
-    shutil.rmtree(temp_dir_path)
-    os.remove(zip_filepath)
-
-    return response
+    return _group_wise_zip(request, IPOid, OrderType, IPOType, InvestorType, OrderDate, OrderTime, Rate,
+                           pending_only=False, use_rate=False, empty_remark='')
 
 
 # @allowed_users(allowed_roles=['Broker', 'Customer'])
 def Error_csv(request):
-
     try:
-        IPOid = request.session.get(f'access_auth_ipo', False)
-        has_session_access = request.session.get(f'access_auth_{IPOid}', False)
+        IPOid = request.session.get('access_auth_ipo', False)
+        has_session_access = request.session.get(f'access_auth_{IPOid}', False) if IPOid else False
     except:
         has_session_access = False
 
     if not request.user.is_authenticated and not has_session_access:
         return redirect('login') # Block unauthorized people
 
-    msg = messages.get_messages(request)
+    session_errors = request.session.get('order_upload_errors', [])
+
+    # If structured errors are in session, export as pure CSV file
+    if session_errors:
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        filename = f"Errors_in_Upload-{datetime.now().strftime('%d-%m-%Y_%H-%M-%S')}.csv"
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        writer = csv.writer(response)
+
+        headers = [
+            "CSV Row #", "GroupName", "OrderCategory", "InvestorType", "Rate",
+            "PANNo", "ClientName", "AllotedQty", "DematNumber",
+            "ApplicationNumber", "OrderDate", "OrderTime", "Remark", "Error Reason"
+        ]
+        writer.writerow(headers)
+
+        for item in session_errors:
+            row_num_val = item.get('row_num', '')
+            try:
+                row_display = int(row_num_val) + 1
+            except:
+                row_display = row_num_val
+
+            writer.writerow([
+                row_display,
+                item.get('group', ''),
+                item.get('category', ''),
+                item.get('investor', ''),
+                item.get('rate', ''),
+                item.get('pan', ''),
+                item.get('name', ''),
+                item.get('allot_qty', ''),
+                item.get('demat', ''),
+                item.get('app_no', ''),
+                item.get('date', ''),
+                item.get('time', ''),
+                item.get('remark', ''),
+                item.get('error', '')
+            ])
+
+        return response
+
+    # Fallback to CSV handling if no session errors (preserves compatibility)
     response = HttpResponse(content_type='text/csv')
     writer = csv.writer(response)
 
@@ -10122,8 +11983,11 @@ def Error_csv(request):
                 writer.writerow(elements)
 
         response['Content-Disposition'] = f'attachment; filename="Errors_in_Upload-{datetime.now().strftime("%d-%m-%Y- %H-%M-%S")}.csv"'
-    
         return response
+
+    writer.writerow(['No errors found to export'])
+    response['Content-Disposition'] = 'attachment; filename="No_Errors.csv"'
+    return response
 
 # @allowed_users(allowed_roles=['Broker', 'Customer'])
 # @allowed_users(allowed_roles=['Broker', 'Customer'])
@@ -10151,19 +12015,34 @@ def OrderDetail_upload(request, IPOid, OrderType, GrpName, OrderCategory, Invest
         messages.error(request, 'Please upload a valid CSV file.')
         return redirect(request.META.get('HTTP_REFERER'))
 
+    # Read the bytes once: a second read() after a failed decode returns b'' (an empty upload).
+    raw_bytes = csv_file.read()
     try:
-        data_set = csv_file.read().decode('windows-1252')
-    except:
-        data_set = csv_file.read().decode('utf-8')
+        data_set = raw_bytes.decode('windows-1252')
+    except UnicodeDecodeError:
+        data_set = raw_bytes.decode('utf-8', errors='replace')
 
     io_string = io.StringIO(data_set)
-    next(io_string)  # Skip header
+    first_line = next(io_string, None)  # Read header row
+
+    # Check if this CSV has 'CSV Row #' as the first column (e.g. re-uploaded error CSV)
+    has_row_number_col = False
+    if first_line:
+        header_reader = csv.reader([first_line], delimiter=',', quotechar='"')
+        header_cols = [c.strip().lower() for c in next(header_reader, [])]
+        if header_cols:
+            first_col = header_cols[0]
+            if 'row' in first_col or first_col in ['#', 'sr', 'sr_no', 'sr.no', 'sr no', 'csv row #', 'csv row']:
+                has_row_number_col = True
 
     reader = csv.reader(io_string, delimiter=',', quotechar='"')
     rows = []  
     for row in reader:
         cleaned_row = [col.strip().strip('"').strip("'") for col in row]
         if any(cleaned_row):  # skip completely blank rows
+            if has_row_number_col and len(cleaned_row) > 1:
+                cleaned_row = cleaned_row[1:]
+            # If the last column is Error Reason, it is safely extra and does not affect the first 12 columns
             rows.append(cleaned_row)
 
     # Preload groups for faster access
@@ -10180,28 +12059,43 @@ def OrderDetail_upload(request, IPOid, OrderType, GrpName, OrderCategory, Invest
         Order__OrderType=OrderType
     )
 
+    # Helper to detect Shareholder Application
+    def is_sh_order(od_order):
+        inv = (od_order.InvestorType or '').upper().strip() if od_order else ''
+        rem = format_remark(od_order.remark).lower() if (od_order and od_order.remark) else ''
+        return (inv in SHAREHOLDER_INVESTOR_TYPES) and ('shareholder' in rem)
+
     # Build fast lookup dict for existing non-empty rows to detect duplicates in the database
-    existing_details_by_pan = {od.OrderDetailPANNo.PANNo.upper().strip(): od for od in orderdetails_qs if od.OrderDetailPANNo}
+    # Maps PAN -> {'standard': od, 'shareholder': od}
+    existing_details_by_pan = {}
+    for od in orderdetails_qs:
+        if od.OrderDetailPANNo:
+            p = od.OrderDetailPANNo.PANNo.upper().strip()
+            sh = is_sh_order(od.Order)
+            t_key = 'shareholder' if sh else 'standard'
+            existing_details_by_pan.setdefault(p, {})[t_key] = od
 
     # PRELOAD LOOKUP MAPS: Performance Fix (O(1) lookups instead of O(N) loop)
-    # This prevents the 5-minute hang by avoiding 400+ Million comparisons
+    # Includes is_shareholder in key to accurately distinguish empty shareholder slots
     precise_orders_map = {}
     flexible_orders_map = {}
 
     for od in orderdetails_qs:
         if not od.OrderDetailPANNo:
-            # Precise Key: HH:MM:SS
             otime = str(od.Order.OrderTime) if od.Order.OrderTime else ""
+            sh = is_sh_order(od.Order)
+            # Precise Key: (Group, Category, Investor, Rate, Date, Time, is_shareholder)
             p_key = (
                 od.Order.OrderGroup.GroupName,
                 od.Order.OrderCategory,
                 od.Order.InvestorType,
                 od.Order.Rate,
                 str(od.Order.OrderDate),
-                otime
+                otime,
+                sh
             )
             # Flexible Key: HH:MM
-            f_key = p_key[:-1] + (otime[:5],)
+            f_key = p_key[:-2] + (otime[:5], sh)
         
             precise_orders_map.setdefault(p_key, []).append(od)
             flexible_orders_map.setdefault(f_key, []).append(od)
@@ -10217,7 +12111,7 @@ def OrderDetail_upload(request, IPOid, OrderType, GrpName, OrderCategory, Invest
                 return od
     
         # 2. Try Flexible Match (HH:MM) - Restores functionality for approximate CSV times
-        f_key = p_key[:-1] + (p_key[-1][:5],)
+        f_key = p_key[:-2] + (p_key[-2][:5], p_key[-1])
         for od in flexible_orders_map.get(f_key, []):
             if od.id not in used_order_ids:
                 used_order_ids.add(od.id)
@@ -10226,35 +12120,78 @@ def OrderDetail_upload(request, IPOid, OrderType, GrpName, OrderCategory, Invest
 
     issues = []
     updates = []
-    processed_pans_this_request = set()
+    update_rows = {}  # OrderDetail id -> (CSV row number, row values), to report a failed save
+    # Track assigned types per PAN in this CSV upload: { PAN: set('standard', 'shareholder') }
+    processed_pans_this_request = {}
+    upload_errors = []
+
+    def record_upload_error(row_num, col_data, err_reason):
+        upload_errors.append({
+            'row_num': row_num,
+            'group': col_data[0] if len(col_data) > 0 else '',
+            'category': col_data[1] if len(col_data) > 1 else '',
+            'investor': col_data[2] if len(col_data) > 2 else '',
+            'rate': col_data[3] if len(col_data) > 3 else '',
+            'pan': col_data[4] if len(col_data) > 4 else '',
+            'name': col_data[5] if len(col_data) > 5 else '',
+            'allot_qty': col_data[6] if len(col_data) > 6 else '',
+            'demat': col_data[7] if len(col_data) > 7 else '',
+            'app_no': col_data[8] if len(col_data) > 8 else '',
+            'date': col_data[9] if len(col_data) > 9 else '',
+            'time': col_data[10] if len(col_data) > 10 else '',
+            'remark': col_data[11] if len(col_data) > 11 else '',
+            'error': err_reason
+        })
+        messages.error(request, f"Row {row_num}: {err_reason}")
 
     with transaction.atomic():
         for i, col in enumerate(rows, start=1):
             try:
                 if len(col) < 11:
+                    record_upload_error(i, col, "Insufficient columns (minimum 11 columns required).")
                     continue
             
                 group = col[0]
                 category = col[1]
                 investor = col[2]
-                rate = float(col[3])
-                pan = col[4].upper().strip()
+                rate_raw = col[3]
+                try:
+                    rate = float(rate_raw)
+                except:
+                    record_upload_error(i, col, f"Invalid rate '{rate_raw}'. Must be numeric.")
+                    continue
+                pan = clean_pan(col[4])
                 name = col[5]
                 allot_qty = col[6]
                 demat = col[7]
                 app_no = col[8]
                 date_raw = col[9]
                 otime_raw = col[10]
+                csv_remark = col[11] if len(col) > 11 else ""
 
                 if not pan or not isValidPAN(pan):
-                    messages.error(request, f"Row {i}: Invalid or missing PAN '{pan}'. Skipping.")
+                    record_upload_error(i, col, f"Invalid or missing PAN '{pan}'. Must be 10 characters (e.g. ABCDE1234F).")
                     continue
-            
-                # Check for duplicate PANs in the SAME CSV upload
-                if pan in processed_pans_this_request:
-                    messages.error(request, f"Row {i}: Duplicate PAN '{pan}' found in the same CSV upload. Skipping second occurrence.")
+
+                # Reject values the database would refuse (checked against the model fields), so
+                # the row is reported here instead of failing at save time.
+                field_errors = (
+                    _model_field_errors(ClientDetail, {'Name': name}) +
+                    _model_field_errors(OrderDetail, {'AllotedQty': None if allot_qty == '' else allot_qty,
+                                                      'DematNumber': demat,
+                                                      'ApplicationNumber': app_no}))
+                if field_errors:
+                    record_upload_error(i, col, "Invalid value: " + "; ".join(field_errors))
                     continue
-                processed_pans_this_request.add(pan)
+
+                # Determine whether this row is a Shareholder Application
+                row_is_sh = (investor.upper().strip() in SHAREHOLDER_INVESTOR_TYPES) and ('shareholder' in csv_remark.lower())
+                app_type = 'shareholder' if row_is_sh else 'standard'
+
+                # Check for duplicate PAN of the SAME type in the SAME CSV upload
+                if pan in processed_pans_this_request and app_type in processed_pans_this_request[pan]:
+                    record_upload_error(i, col, f"Duplicate {app_type} application for PAN '{pan}' found within the same CSV upload.")
+                    continue
 
                 # Normalize date
                 try:
@@ -10265,83 +12202,128 @@ def OrderDetail_upload(request, IPOid, OrderType, GrpName, OrderCategory, Invest
                         p = date_raw.split("-")
                         date_obj = f"{p[0] if len(p[0])==4 else p[2]}-{p[1].zfill(2)}-{p[2] if len(p[0])==4 else p[0].zfill(2)}"
                 except:
-                    messages.error(request, f"Row {i}: Invalid date format '{date_raw}'. Use DD/MM/YYYY.")
+                    record_upload_error(i, col, f"Invalid date format '{date_raw}'. Use DD/MM/YYYY or YYYY-MM-DD.")
                     continue
 
                 # Time parsing with support for seconds (Required for precision)
                 try:
                     parsed_time = None
-                    for fmt in ("%H:%M:%S", "%H:%M"):
+                    otime_str = otime_raw.strip().upper()
+                    for fmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
                         try:
-                            parsed_time = datetime.strptime(otime_raw.strip(), fmt).time()
+                            parsed_time = datetime.strptime(otime_str, fmt).time()
                             break
-                        except: continue
+                        except ValueError: 
+                            continue
                     if not parsed_time:
                         raise ValueError("Invalid time")
-                    # Match precision requirements: use full HH:MM:SS
                     time_key = parsed_time.strftime("%H:%M:%S")
                 except:
-                    messages.error(request, f"Row {i}: Invalid time format '{otime_raw}'. Use HH:MM:SS or HH:MM.")
+                    record_upload_error(i, col, f"Invalid time format '{otime_raw}'. Use HH:MM:SS or HH:MM.")
                     continue
 
                 # Get Group Object for the client creation
                 group_obj = groups.get(group)
                 if not group_obj:
-                    messages.error(request, f"Row {i}: Group '{group}' not found.")
+                    record_upload_error(i, col, f"Group '{group}' not found in system.")
                     continue
 
                 # Use Cache instead of database hit for every row
+                # Each client write runs in its own savepoint. If the database rejects it, only
+                # this row fails; without the savepoint the whole upload transaction is broken
+                # and the next query raises TransactionManagementError (a 500 page).
                 client = clients_dict.get(pan)
-                if not client:
-                    client = ClientDetail.objects.create(
-                        user=user_id,
-                        PANNo=pan,
-                        Name=name,
-                        Group=group_obj
-                    )
-                    clients_dict[pan] = client
-                else:
-                    # Sync Client Name/Group if changed
-                    if client.Name != name or client.Group != group_obj:
-                        client.Name = name
-                        client.Group = group_obj
-                        client.save()
+                try:
+                    with transaction.atomic():
+                        if not client:
+                            client = ClientDetail.objects.create(
+                                user=user_id,
+                                PANNo=pan,
+                                Name=name,
+                                Group=group_obj
+                            )
+                            clients_dict[pan] = client
+                        else:
+                            # Sync Client Name/Group if changed
+                            if client.Name != name or client.Group != group_obj:
+                                old_name, old_group = client.Name, client.Group
+                                client.Name = name
+                                client.Group = group_obj
+                                try:
+                                    client.save()
+                                except DatabaseError:
+                                    client.Name, client.Group = old_name, old_group
+                                    raise
+                except DatabaseError as e:
+                    record_upload_error(i, col, f"Could not save client '{name}' (PAN {pan}): {e}")
+                    continue
 
-                # Check if this PAN is already allotted in another row for this IPO
-                if pan in existing_details_by_pan:
-                    od = existing_details_by_pan[pan]
-                    # Update existing row instead of failing
+                # Check if this PAN is already allotted in the database for this exact application type
+                existing_type_map = existing_details_by_pan.get(pan, {})
+                if app_type in existing_type_map:
+                    od = existing_type_map[app_type]
+                    # Update existing row
                     if request.user.is_authenticated:
                         od.AllotedQty = None if allot_qty == '' else allot_qty
                     od.DematNumber = demat
                     od.ApplicationNumber = app_no
                     updates.append(od)
+                    update_rows[od.id] = (i, col)
+                    processed_pans_this_request.setdefault(pan, set()).add(app_type)
                     continue
 
-                # Match empty row using the Optimized Hash Map
-                key = (group, category, investor, rate, date_obj, time_key)
+                # Match empty row using the Optimized Hash Map (with is_shareholder matching)
+                key = (group, category, investor, rate, date_obj, time_key, row_is_sh)
                 od = pop_order_optimized(key)
+                # Fallback: if row_is_sh wasn't detected from remark in CSV, try opposite boolean to match available slot
+                if not od and not row_is_sh:
+                    fallback_key = (group, category, investor, rate, date_obj, time_key, True)
+                    od = pop_order_optimized(fallback_key)
+                    if od:
+                        row_is_sh = True
+                        app_type = 'shareholder'
+
                 if od:
+                    # Final guard: ensure the same PAN doesn't double-occupy the same type in DB
+                    if app_type in existing_type_map:
+                        record_upload_error(i, col, f"Duplicate {app_type} application for PAN '{pan}' already exists in this IPO.")
+                        continue
+
                     od.OrderDetailPANNo = client
                     if request.user.is_authenticated:
                         od.AllotedQty = None if allot_qty == '' else allot_qty
                     od.DematNumber = demat
                     od.ApplicationNumber = app_no
                     updates.append(od)
+                    update_rows[od.id] = (i, col)
+
+                    processed_pans_this_request.setdefault(pan, set()).add(app_type)
+                    existing_details_by_pan.setdefault(pan, {})[app_type] = od
                 else:
-                    messages.error(request, f"Row {i}: No corresponding empty order record found for Group={group}, Rate={rate}, Date={date_obj}, Time={time_key}.")
+                    record_upload_error(i, col, f"No corresponding empty order slot found for Group={group}, Rate={rate}, Date={date_obj}, Time={time_key}.")
 
             except Exception as e:
-                messages.error(request, f"Row {i} Error: {str(e)}")
+                record_upload_error(i, col, f"Error: {str(e)}")
                 continue
             
         # Bulk update final results
         if updates:
-            OrderDetail.objects.bulk_update(
-                updates, 
-                ['OrderDetailPANNo', 'AllotedQty', 'DematNumber', 'ApplicationNumber'],
-                batch_size=2000
-            )
+            update_fields = ['OrderDetailPANNo', 'AllotedQty', 'DematNumber', 'ApplicationNumber']
+            try:
+                with transaction.atomic():
+                    OrderDetail.objects.bulk_update(updates, update_fields, batch_size=2000)
+            except DatabaseError:
+                # Something in the batch was rejected: save row by row so the good rows are
+                # kept and each bad row is reported instead of failing the whole upload.
+                for od in updates:
+                    try:
+                        with transaction.atomic():
+                            od.save(update_fields=update_fields)
+                    except DatabaseError as e:
+                        row_num, row_values = update_rows.get(od.id, (0, []))
+                        record_upload_error(row_num, row_values, f"Could not save this application: {e}")
+
+    request.session['order_upload_errors'] = upload_errors
 
     calculate(IPOid, user_id)
 
@@ -10369,25 +12351,89 @@ def Sample_Order(request, IPOid=None):
 
     return response
 
+def _upload_progress_path(user_id, upload_id):
+    safe_id = re.sub(r'[^a-zA-Z0-9_-]', '', str(upload_id or ''))[:64]
+    if not safe_id:
+        return None
+    return os.path.join(tempfile.gettempdir(), f"ipo_order_upload_{user_id}_{safe_id}.json")
+
+
+def _write_upload_progress(progress_path, processed, total, percent, status='processing'):
+    if not progress_path:
+        return
+    try:
+        payload = json.dumps({
+            'processed': processed,
+            'total': total,
+            'percent': max(0, min(100, int(percent))),
+            'status': status,
+        })
+        tmp_path = f"{progress_path}.tmp"
+        with open(tmp_path, 'w', encoding='utf-8') as fh:
+            fh.write(payload)
+        os.replace(tmp_path, progress_path)
+    except Exception:
+        pass
+
+
+@allowed_users(allowed_roles=['Broker'])
+def order_upload_progress(request):
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    upload_id = request.GET.get('upload_id', '').strip()
+    progress_path = _upload_progress_path(request.user.id, upload_id)
+    if not progress_path or not os.path.exists(progress_path):
+        return JsonResponse({'processed': 0, 'total': 0, 'percent': 0, 'status': 'pending'})
+    try:
+        with open(progress_path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        if data.get('status') == 'done':
+            try:
+                os.remove(progress_path)
+            except OSError:
+                pass
+        return JsonResponse(data)
+    except Exception:
+        return JsonResponse({'processed': 0, 'total': 0, 'percent': 0, 'status': 'pending'})
+
+
 @allowed_users(allowed_roles=['Broker'])
 @require_POST
 def Order_upload(request, IPOid=None, Groupfilter='All', Ordercatagoryfilter='All', InvestorTypefilter='All'):
     # Detect if this is a multi-IPO trades upload
     is_trades_upload = not IPOid or IPOid == 'trades'
+    is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+    target_url = '/trades' if is_trades_upload else f"/{IPOid}/Order/{Groupfilter}/{Ordercatagoryfilter}/{InvestorTypefilter}"
+    upload_id = request.POST.get('upload_id', '').strip()
+    progress_path = _upload_progress_path(request.user.id, upload_id) if request.user.is_authenticated else None
 
-    csv_file = request.FILES['file']
+    csv_file = request.FILES.get('file') or request.FILES.get(' file')
+    if not csv_file:
+        messages.info(request, 'Please select a CSV file.', extra_tags='error')
+        _write_upload_progress(progress_path, 0, 0, 100, 'done')
+        return JsonResponse({'redirect_url': target_url}) if is_ajax else redirect(target_url)
+
     if not csv_file.name.endswith('.csv'):
         messages.info(request, 'THIS IS NOT A CSV FILE', extra_tags='error')
     else:
         data_set = csv_file.read().decode('windows-1252')
         io_string = io.StringIO(data_set)
-        next(io_string)  # skip header row
+        next(io_string, None)  # skip header row
 
         uid = request.user
         user = request.user
         ipo_cache = {}          # Cache IPOName lookups by name string
+        group_cache = {g.GroupName: g.id for g in GroupDetail.objects.filter(user=user)}
+        buy_count_cache = {}
+        pri_qty_cache = {}
+        order_limit = getattr(user, 'Order_limit', None)
+        premium_limit = getattr(user, 'Premium_Order_limit', None)
         touched_ipo_ids = set() # Track all IPO IDs modified for batch calculate()
         column = []             # Scoped outside loop for error handlers
+        success_count = 0
+        failed_rows = []        # List of (line_num, reason)
+        line_num = 1            # Line 1 is the header row
+        pending_details = []    # Batched OrderDetail rows for bulk_create
 
         # For single-IPO upload, pre-fetch the IPOName once
         if not is_trades_upload:
@@ -10396,284 +12442,297 @@ def Order_upload(request, IPOid=None, Groupfilter='All', Ordercatagoryfilter='Al
                 PreOpenPrice = IPOName.PreOpenPrice
             except Exception:
                 messages.error(request, "IPO not found.", extra_tags='error')
-                return redirect(f"/{IPOid}/Order/{Groupfilter}/{Ordercatagoryfilter}/{InvestorTypefilter}")
+                _write_upload_progress(progress_path, 0, 0, 100, 'done')
+                return JsonResponse({'redirect_url': target_url}) if is_ajax else redirect(target_url)
+
+        parsed_rows = list(csv.reader(io_string, delimiter=',', quotechar="|"))
+        total_data_rows = sum(1 for r in parsed_rows if r and any(field.strip() for field in r))
+        processed_rows = 0
+        progress_step = max(1, total_data_rows // 100) if total_data_rows else 1
+        _write_upload_progress(progress_path, 0, total_data_rows, 5 if total_data_rows else 95, 'processing')
 
         try:
-            for column in csv.reader(io_string, delimiter=',', quotechar="|"):
+            with transaction.atomic():
+                for raw_row in parsed_rows:
+                    line_num += 1
+                    if not raw_row or not any(field.strip() for field in raw_row):
+                        continue  # skip empty lines
+                    processed_rows += 1
+                    if progress_path and (processed_rows % progress_step == 0 or processed_rows == total_data_rows):
+                        pct = 5 + int((processed_rows / total_data_rows) * 90)
+                        _write_upload_progress(progress_path, processed_rows, total_data_rows, pct, 'processing')
 
-                # --- Multi-IPO: resolve IPOName from column 0, shift remaining cols ---
-                if is_trades_upload:
-                    if len(column) < 7:
-                        messages.error(request, f"Row {column} has error.", extra_tags='error')
-                        continue
-                    ipo_name_str = column[0].strip()
-                    if ipo_name_str not in ipo_cache:
-                        ipo_obj = CurrentIpoName.objects.filter(
-                            IPOName__iexact=ipo_name_str, user=user
-                        ).first()
-                        ipo_cache[ipo_name_str] = ipo_obj
-                    IPOName = ipo_cache[ipo_name_str]
-                    if not IPOName:
-                        messages.error(request, f"IPO '{ipo_name_str}' not found. Row skipped.", extra_tags='error')
-                        continue
-                    PreOpenPrice = IPOName.PreOpenPrice
-                    column = column[1:]  # shift: remaining columns match single-IPO format exactly
+                    column = list(raw_row)
 
-                if len(column) >= 6:
-                    column_mappings = {
-                        1: {'BUY': 'BUY', 'SELL': 'SELL'},
-                        2: {'KOSTAK': 'Kostak', 'SUBJECT TO': 'Subject To', 'PREMIUM': 'Premium', 'CALL': 'CALL', 'PUT': 'PUT'},
-                        3: {'BHNI': 'BHNI', 'PREMIUM': 'PREMIUM', 'RETAIL': 'RETAIL', 'SHNI': 'SHNI', 'OPTIONS': 'OPTIONS'}
-                    }
+                    # --- Multi-IPO: resolve IPOName from column 0, shift remaining cols ---
+                    if is_trades_upload:
+                        if len(column) < 7:
+                            failed_rows.append((line_num, "Missing required columns"))
+                            continue
+                        ipo_name_str = column[0].strip()
+                        if not ipo_name_str:
+                            failed_rows.append((line_num, "IPO Name cannot be empty"))
+                            continue
+                        if ipo_name_str not in ipo_cache:
+                            ipo_obj = CurrentIpoName.objects.filter(
+                                IPOName__iexact=ipo_name_str, user=user
+                            ).first()
+                            ipo_cache[ipo_name_str] = ipo_obj
+                        IPOName = ipo_cache[ipo_name_str]
+                        if not IPOName:
+                            failed_rows.append((line_num, f"IPO '{ipo_name_str}' not found in your account"))
+                            continue
+                        PreOpenPrice = IPOName.PreOpenPrice
+                        column = column[1:]  # shift: remaining columns match single-IPO format exactly
 
-                    # Apply column normalisation mappings
-                    for col_index, mapping in column_mappings.items():
-                        column_value = column[col_index].strip().upper()
-                        if column_value in mapping:
-                            column[col_index] = mapping[column_value]
+                    if len(column) >= 6:
+                        column_mappings = {
+                            1: {'BUY': 'BUY', 'SELL': 'SELL'},
+                            2: {'KOSTAK': 'Kostak', 'SUBJECT TO': 'Subject To', 'PREMIUM': 'Premium', 'CALL': 'CALL', 'PUT': 'PUT'},
+                            3: {'BHNI': 'BHNI', 'PREMIUM': 'PREMIUM', 'RETAIL': 'RETAIL', 'SHNI': 'SHNI', 'OPTIONS': 'OPTIONS'}
+                        }
 
-                    if (
-                        (column[1].strip() in ['BUY', 'SELL']) and
-                        (column[2].strip() in ['Kostak', 'Subject To', 'Premium', 'CALL', 'PUT']) and
-                        (column[3].strip() in ['BHNI', 'PREMIUM', 'RETAIL', 'SHNI', 'OPTIONS'])
-                    ):
-                        try:
-                            GroupName = column[0].strip().upper()
-                            gid = GroupDetail.objects.get(GroupName=GroupName, user=user).id
-                            O_type = column[1]
-                            O_Category = column[2]
-                            if IPOName.IPOType == "MAINBOARD":
-                                O_InvestorType = column[3].strip()
-                                O_Quantity = int(column[4].strip())
-                                if O_Quantity <= 0:
-                                    raise ValueError("O_Quantity must be a positive value greater than zero.")
-                                O_Rate = float(column[5].strip())
-                                O_StrikePrice = column[6].strip()
-                                if O_Rate <= 0:
-                                    raise ValueError("O_Rate must be a positive value greater than zero.")
-                            else:
-                                O_InvestorType = 'RETAIL'
-                                O_Quantity = column[4]
-                                O_Rate = column[5]
-                                O_StrikePrice = column[6].strip()
+                        # Apply column normalisation mappings
+                        for col_index, mapping in column_mappings.items():
+                            column_value = column[col_index].strip().upper()
+                            if column_value in mapping:
+                                column[col_index] = mapping[column_value]
 
-                            # FLEXIBLE DATE AND TIME PARSING
-                            if len(column) >= 9:
-                                date_raw = column[7].strip() if len(column) > 7 else ""
-                                time_raw = column[8].strip() if len(column) > 8 else ""
-                            else:
-                                date_raw = ""
-                                time_raw = ""
+                        if (
+                            (column[1].strip() in ['BUY', 'SELL']) and
+                            (column[2].strip() in ['Kostak', 'Subject To', 'Premium', 'CALL', 'PUT']) and
+                            (column[3].strip() in ['BHNI', 'PREMIUM', 'RETAIL', 'SHNI', 'OPTIONS'])
+                        ):
+                            try:
+                                GroupName = column[0].strip().upper()
+                                gid = group_cache.get(GroupName)
+                                if not gid:
+                                    failed_rows.append((line_num, f"Group '{GroupName}' does not exist"))
+                                    continue
+                                O_type = column[1]
+                                O_Category = column[2]
+                                if IPOName.IPOType == "MAINBOARD":
+                                    O_InvestorType = column[3].strip()
+                                    O_Quantity = int(column[4].strip())
+                                    if O_type == 'SELL' and O_Quantity < 0:
+                                        O_Quantity = abs(O_Quantity)
+                                    if O_Quantity <= 0:
+                                        failed_rows.append((line_num, "Quantity must be greater than zero"))
+                                        continue
+                                    O_Rate = float(column[5].strip())
+                                    O_StrikePrice = column[6].strip()
+                                    if O_Rate <= 0:
+                                        failed_rows.append((line_num, "Rate must be greater than zero"))
+                                        continue
+                                else:
+                                    O_InvestorType = 'RETAIL'
+                                    O_Quantity = int(float(column[4].strip()))
+                                    if O_type == 'SELL' and O_Quantity < 0:
+                                        O_Quantity = abs(O_Quantity)
+                                    if O_Quantity <= 0:
+                                        failed_rows.append((line_num, "Quantity must be greater than zero"))
+                                        continue
+                                    O_Rate = float(column[5].strip())
+                                    O_StrikePrice = column[6].strip()
 
-                            # Remark Processing
-                            remark_json = {}
-                            if len(column) >= 10:
-                                raw_remark = column[9].strip()
-                                valid_tags = ["First Day Bidding", "Subject to + Fix Charges Amount:", "Profit Sharing", "Shareholder Application"]
-                                extracted_tags = []
-                                clean_text = raw_remark
-                                for tag in valid_tags:
-                                    if tag in clean_text:
-                                        extracted_tags.append(tag)
-                                        clean_text = clean_text.replace(tag, "")
-                                clean_text = clean_text.strip()
-                                if clean_text.startswith(','):
-                                    clean_text = clean_text[1:].strip()
-                                if clean_text.endswith(','):
-                                    clean_text = clean_text[:-1].strip()
-                                if extracted_tags or clean_text:
-                                    remark_json = {'tags': extracted_tags, 'text': clean_text}
+                                # FLEXIBLE DATE AND TIME PARSING
+                                if len(column) >= 9:
+                                    date_raw = column[7].strip() if len(column) > 7 else ""
+                                    time_raw = column[8].strip() if len(column) > 8 else ""
+                                else:
+                                    date_raw = ""
+                                    time_raw = ""
 
-                            # Default to current date/time
-                            O_Date = datetime.now().strftime("%Y-%m-%d")
-                            O_Time = datetime.now().strftime("%H:%M:%S")
-                            date_time_warnings = []
+                                # Remark Processing
+                                remark_json = {}
+                                if len(column) >= 10:
+                                    raw_remark = column[9].strip()
+                                    valid_tags = REMARK_PRESETS + REMARK_LEGACY_TAGS
+                                    extracted_tags = []
+                                    clean_text = raw_remark
+                                    for tag in valid_tags:
+                                        if tag in clean_text:
+                                            extracted_tags.append(tag)
+                                            clean_text = clean_text.replace(tag, "")
+                                    clean_text = clean_text.strip()
+                                    if clean_text.startswith(','):
+                                        clean_text = clean_text[1:].strip()
+                                    if clean_text.endswith(','):
+                                        clean_text = clean_text[:-1].strip()
+                                    if extracted_tags or clean_text:
+                                        remark_json = {'tags': extracted_tags, 'text': clean_text}
 
-                            if date_raw:
-                                try:
-                                    parsed_date = None
-                                    # Try DD/MM/YYYY format
-                                    if "/" in date_raw:
-                                        date_parts = date_raw.split("/")
-                                        if len(date_parts) == 3:
-                                            O_Date = f"{date_parts[2]}-{date_parts[1].zfill(2)}-{date_parts[0].zfill(2)}"
-                                            parsed_date = datetime.strptime(O_Date, "%Y-%m-%d").date()
-                                    # Try DD-MM-YYYY or YYYY-MM-DD format
-                                    elif "-" in date_raw:
-                                        date_parts = date_raw.split("-")
-                                        if len(date_parts) == 3:
-                                            if len(date_parts[0]) == 4:  # YYYY-MM-DD
-                                                O_Date = date_raw
-                                            else:  # DD-MM-YYYY
+                                # Default to current date/time
+                                O_Date = datetime.now().strftime("%Y-%m-%d")
+                                O_Time = datetime.now().strftime("%H:%M:%S")
+
+                                if date_raw:
+                                    try:
+                                        parsed_date = None
+                                        # Try DD/MM/YYYY format
+                                        if "/" in date_raw:
+                                            date_parts = date_raw.split("/")
+                                            if len(date_parts) == 3:
                                                 O_Date = f"{date_parts[2]}-{date_parts[1].zfill(2)}-{date_parts[0].zfill(2)}"
-                                            parsed_date = datetime.strptime(O_Date, "%Y-%m-%d").date()
-                                    if parsed_date and parsed_date > datetime.now().date():
+                                                parsed_date = datetime.strptime(O_Date, "%Y-%m-%d").date()
+                                        # Try DD-MM-YYYY or YYYY-MM-DD format
+                                        elif "-" in date_raw:
+                                            date_parts = date_raw.split("-")
+                                            if len(date_parts) == 3:
+                                                if len(date_parts[0]) == 4:  # YYYY-MM-DD
+                                                    O_Date = date_raw
+                                                else:  # DD-MM-YYYY
+                                                    O_Date = f"{date_parts[2]}-{date_parts[1].zfill(2)}-{date_parts[0].zfill(2)}"
+                                                parsed_date = datetime.strptime(O_Date, "%Y-%m-%d").date()
+                                        if parsed_date and parsed_date > datetime.now().date():
+                                            O_Date = datetime.now().strftime("%Y-%m-%d")
+                                    except Exception:
                                         O_Date = datetime.now().strftime("%Y-%m-%d")
-                                        date_time_warnings.append("future date detected, using current date")
-                                except Exception:
-                                    O_Date = datetime.now().strftime("%Y-%m-%d")
-                                    date_time_warnings.append(f"invalid date format '{date_raw}', using current date")
 
-                            if time_raw:
-                                try:
-                                    time_obj = datetime.strptime(time_raw.strip(), "%H:%M:%S")
-                                    O_Time = time_obj.strftime("%H:%M:%S")
-                                except Exception:
-                                    O_Time = datetime.now().strftime("%H:%M:%S")
-                                    date_time_warnings.append(f"invalid time format '{time_raw}', use HH:MM:SS (24-hour)")
+                                if time_raw:
+                                    try:
+                                        time_str = " ".join(time_raw.strip().upper().split())
+                                        parsed_time = False
+                                        for fmt in ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"):
+                                            try:
+                                                time_obj = datetime.strptime(time_str, fmt)
+                                                O_Time = time_obj.strftime("%H:%M:%S")
+                                                parsed_time = True
+                                                break
+                                            except ValueError:
+                                                continue
+                                        if not parsed_time:
+                                            O_Time = datetime.now().strftime("%H:%M:%S")
+                                    except Exception:
+                                        O_Time = datetime.now().strftime("%H:%M:%S")
 
-                            if date_time_warnings:
-                                messages.warning(request, f"Row {column}: " + "; ".join(date_time_warnings))
+                                current_ipo_id = IPOName.id
+                                cat_upper = O_Category.strip().upper()
+                                inv_upper = O_InvestorType.strip().upper()
 
-                            current_ipo_id = IPOName.id
+                                is_standard_order = (
+                                    cat_upper != 'PREMIUM'
+                                    and inv_upper != 'PREMIUM'
+                                    and inv_upper != 'CALL'
+                                    and cat_upper != 'PUT'
+                                    and inv_upper != 'OPTIONS'
+                                )
+                                is_premium_order = (cat_upper == 'PREMIUM' and inv_upper == 'PREMIUM')
+                                is_options_order = (cat_upper in ('CALL', 'PUT') and inv_upper == 'OPTIONS')
 
-                            if O_type == 'BUY':
-                                a = 0
-                                if (
-                                    O_Category.strip().upper() != 'PREMIUM'
-                                    and O_InvestorType.strip().upper() != 'PREMIUM'
-                                    and O_InvestorType.strip().upper() != 'CALL'
-                                    and O_Category.strip().upper() != 'PUT'
-                                    and O_InvestorType.strip().upper() != 'OPTIONS'
-                                ):
+                                if is_standard_order:
                                     if O_Quantity != '' and O_Quantity != "0" and O_Rate != '':
-                                        if O_StrikePrice.strip().upper() == 'PREMIUM':
-                                            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=O_InvestorType,
-                                                OrderCategory=O_Category, OrderType=O_type, Quantity=O_Quantity, Rate=O_Rate, OrderDate=O_Date, OrderTime=O_Time, Method='Premium', remark=remark_json)
+                                        if order_limit is not None:
+                                            if current_ipo_id not in buy_count_cache:
+                                                buy_count_cache[current_ipo_id] = OrderDetail.objects.filter(
+                                                    user=user, Order__OrderIPOName_id=current_ipo_id
+                                                ).count()
+                                            if int(buy_count_cache[current_ipo_id]) + int(O_Quantity) >= int(order_limit) + 1:
+                                                failed_rows.append((line_num, f"Order limit of {order_limit} reached"))
+                                                continue
+                                        method_val = 'Premium' if O_StrikePrice.strip().upper() == 'PREMIUM' else None
+                                        order = Order(
+                                            user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=O_InvestorType,
+                                            OrderCategory=O_Category, OrderType=O_type, Quantity=O_Quantity, Rate=O_Rate,
+                                            OrderDate=O_Date, OrderTime=O_Time,
+                                            **({'Method': method_val} if method_val else {}),
+                                            remark=remark_json,
+                                        )
+                                        order.save()
+                                        qty_int = int(O_Quantity)
+                                        if current_ipo_id in buy_count_cache:
+                                            buy_count_cache[current_ipo_id] += qty_int
+                                        pending_details.extend(
+                                            OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
+                                            for _ in range(qty_int)
+                                        )
+                                        if len(pending_details) >= 500:
+                                            OrderDetail.objects.bulk_create(pending_details, batch_size=1000)
+                                            pending_details.clear()
+                                        touched_ipo_ids.add(current_ipo_id)
+                                        success_count += 1
+                                    else:
+                                        failed_rows.append((line_num, "Invalid Quantity or Rate"))
+                                elif is_premium_order or is_options_order:
+                                    if O_Quantity != '' and O_Quantity != "0" and O_Rate != '':
+                                        if premium_limit is not None:
+                                            if current_ipo_id not in pri_qty_cache:
+                                                pri_qty_cache[current_ipo_id] = int(
+                                                    Order.objects.filter(
+                                                        user=user, OrderIPOName_id=current_ipo_id,
+                                                        OrderCategory__in=PREMIUM_LIMIT_CATEGORIES
+                                                    ).aggregate(Sum('Quantity'))['Quantity__sum'] or 0
+                                                )
+                                            if pri_qty_cache[current_ipo_id] + int(O_Quantity) >= int(premium_limit) + 1:
+                                                failed_rows.append((line_num, f"Premium limit of {premium_limit} reached"))
+                                                continue
+                                        if is_premium_order:
+                                            order = Order(
+                                                user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType='PREMIUM',
+                                                OrderCategory='Premium', OrderType=O_type, Quantity=O_Quantity, Rate=O_Rate,
+                                                OrderDate=O_Date, OrderTime=O_Time, remark=remark_json,
+                                            )
                                         else:
-                                            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=O_InvestorType,
-                                                OrderCategory=O_Category, OrderType=O_type, Quantity=O_Quantity, Rate=O_Rate, OrderDate=O_Date, OrderTime=O_Time, remark=remark_json)
-                                        O_limit = CustomUser.objects.get(username=user)
-                                        if O_limit.Order_limit is not None:
-                                            BUY_Count = OrderDetail.objects.filter(user=user, Order__OrderIPOName_id=current_ipo_id).count()
-                                            Sum_Qty = int(BUY_Count) + int(O_Quantity)
-                                            if Sum_Qty >= int(O_limit.Order_limit) + 1:
-                                                messages.error(request, f"You have reached the limit of {O_limit.Order_limit} Order.")
-                                                if is_trades_upload:
-                                                    continue
-                                                return redirect(f'/{current_ipo_id}/BUY')
+                                            order = Order(
+                                                user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType='OPTIONS',
+                                                OrderCategory=cat_upper, OrderType=O_type, Quantity=O_Quantity, Rate=O_Rate,
+                                                OrderDate=O_Date, OrderTime=O_Time, Method=O_StrikePrice, remark=remark_json,
+                                            )
                                         order.save()
-                                        a = 1
-                                        Order_Details_update_sync(O_Quantity, uid, order.id, PreOpenPrice)
+                                        if current_ipo_id in pri_qty_cache:
+                                            pri_qty_cache[current_ipo_id] += int(O_Quantity)
                                         touched_ipo_ids.add(current_ipo_id)
-                                elif O_Category.strip().upper() == 'PREMIUM' and O_InvestorType.strip().upper() == 'PREMIUM':
-                                    if O_Quantity != '' and O_Quantity != "0" and O_Rate != '':
-                                        order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType='PREMIUM',
-                                            OrderCategory='Premium', OrderType="BUY", Quantity=O_Quantity, Rate=O_Rate, OrderDate=O_Date, OrderTime=O_Time, remark=remark_json)
-                                        O_limit = CustomUser.objects.get(username=user)
-                                        if O_limit.Premium_Order_limit is not None:
-                                            Pri_QTY = Order.objects.filter(user=user, OrderIPOName_id=current_ipo_id, OrderCategory="Premium").aggregate(Sum('Quantity'))['Quantity__sum']
-                                            Sum_Qty = int(Pri_QTY or 0) + int(O_Quantity)
-                                            if Sum_Qty >= int(O_limit.Premium_Order_limit) + 1:
-                                                messages.error(request, f"You have reached the limit of {O_limit.Premium_Order_limit} Order.")
-                                                if is_trades_upload:
-                                                    continue
-                                                return redirect(f'/{current_ipo_id}/BUY')
-                                        order.save()
-                                        touched_ipo_ids.add(current_ipo_id)
-                                elif O_Category.strip().upper() in ('CALL', 'PUT') and O_InvestorType.strip().upper() == 'OPTIONS':
-                                    if O_Quantity != '' and O_Quantity != "0" and O_Rate != '':
-                                        order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType='OPTIONS',
-                                            OrderCategory=O_Category.strip().upper(), OrderType="BUY", Quantity=O_Quantity, Rate=O_Rate, OrderDate=O_Date, OrderTime=O_Time, Method=O_StrikePrice, remark=remark_json)
-                                        O_limit = CustomUser.objects.get(username=user)
-                                        if O_limit.Premium_Order_limit is not None:
-                                            Pri_QTY = Order.objects.filter(user=user, OrderIPOName_id=current_ipo_id, OrderCategory="Premium").aggregate(Sum('Quantity'))['Quantity__sum']
-                                            Sum_Qty = int(Pri_QTY or 0) + int(O_Quantity)
-                                            if Sum_Qty >= int(O_limit.Premium_Order_limit) + 1:
-                                                messages.error(request, f"You have reached the limit of {O_limit.Premium_Order_limit} Order.")
-                                                if is_trades_upload:
-                                                    continue
-                                                return redirect(f'/{current_ipo_id}/BUY')
-                                        order.save()
-                                        touched_ipo_ids.add(current_ipo_id)
+                                        success_count += 1
+                                    else:
+                                        failed_rows.append((line_num, "Invalid Quantity or Rate"))
                                 else:
-                                    column.append('Error')
-                                    messages.error(request, f"Row {column} has error.", extra_tags='error')
-                            else:  # SELL
-                                a = 0
-                                if (
-                                    O_Category.strip().upper() != 'PREMIUM'
-                                    and O_InvestorType.strip().upper() != 'PREMIUM'
-                                    and O_InvestorType.strip().upper() != 'CALL'
-                                    and O_Category.strip().upper() != 'PUT'
-                                    and O_InvestorType.strip().upper() != 'OPTIONS'
-                                ):
-                                    if O_Quantity != '' and O_Quantity != "0" and O_Rate != '':
-                                        if O_StrikePrice.strip().upper() == 'PREMIUM':
-                                            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=O_InvestorType,
-                                                OrderCategory=O_Category, OrderType="SELL", Quantity=O_Quantity, Rate=O_Rate, OrderDate=O_Date, OrderTime=O_Time, Method='Premium', remark=remark_json)
-                                        else:
-                                            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=O_InvestorType,
-                                                OrderCategory=O_Category, OrderType="SELL", Quantity=O_Quantity, Rate=O_Rate, OrderDate=O_Date, OrderTime=O_Time, remark=remark_json)
-                                        O_limit = CustomUser.objects.get(username=user)
-                                        if O_limit.Order_limit is not None:
-                                            BUY_Count = OrderDetail.objects.filter(user=user, Order__OrderIPOName_id=current_ipo_id).count()
-                                            Sum_Qty = int(BUY_Count) + int(O_Quantity)
-                                            if Sum_Qty >= int(O_limit.Order_limit) + 1:
-                                                messages.error(request, f"You have reached the limit of {O_limit.Order_limit} Order.")
-                                                if is_trades_upload:
-                                                    continue
-                                                return redirect(f'/{current_ipo_id}/BUY')
-                                        order.save()
-                                        a = 1
-                                        Order_Details_update_sync(O_Quantity, uid, order.id, PreOpenPrice)
-                                        touched_ipo_ids.add(current_ipo_id)
-                                elif O_Category.strip().upper() == 'PREMIUM' and O_InvestorType.strip().upper() == 'PREMIUM':
-                                    if O_Quantity != '' and O_Quantity != "0" and O_Rate != '':
-                                        order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType='PREMIUM',
-                                            OrderCategory='Premium', OrderType="SELL", Quantity=O_Quantity, Rate=O_Rate, OrderDate=O_Date, OrderTime=O_Time, remark=remark_json)
-                                        PRI_limit = CustomUser.objects.get(username=user)
-                                        if PRI_limit.Premium_Order_limit is not None:
-                                            Pri_QTY = Order.objects.filter(user=user, OrderIPOName_id=current_ipo_id, OrderCategory="Premium").aggregate(Sum('Quantity'))['Quantity__sum']
-                                            Sum_Qty = int(Pri_QTY or 0) + int(O_Quantity)
-                                            if Sum_Qty >= int(PRI_limit.Premium_Order_limit) + 1:
-                                                messages.error(request, f"You have reached the limit of {PRI_limit.Premium_Order_limit} Order.")
-                                                if is_trades_upload:
-                                                    continue
-                                                return redirect(f'/{current_ipo_id}/BUY')
-                                        order.save()
-                                        touched_ipo_ids.add(current_ipo_id)
-                                elif O_Category.strip().upper() in ('CALL', 'PUT') and O_InvestorType.strip().upper() == 'OPTIONS':
-                                    if O_Quantity != '' and O_Quantity != "0" and O_Rate != '':
-                                        order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType='OPTIONS',
-                                            OrderCategory=O_Category.strip().upper(), OrderType="SELL", Quantity=O_Quantity, Rate=O_Rate, OrderDate=O_Date, OrderTime=O_Time, Method=O_StrikePrice, remark=remark_json)
-                                        O_limit = CustomUser.objects.get(username=user)
-                                        if O_limit.Premium_Order_limit is not None:
-                                            Pri_QTY = Order.objects.filter(user=user, OrderIPOName_id=current_ipo_id, OrderCategory="Premium").aggregate(Sum('Quantity'))['Quantity__sum']
-                                            Sum_Qty = int(Pri_QTY or 0) + int(O_Quantity)
-                                            if Sum_Qty >= int(O_limit.Premium_Order_limit) + 1:
-                                                messages.error(request, f"You have reached the limit of {O_limit.Premium_Order_limit} Order.")
-                                                if is_trades_upload:
-                                                    continue
-                                                return redirect(f'/{current_ipo_id}/BUY')
-                                        order.save()
-                                        touched_ipo_ids.add(current_ipo_id)
-                                else:
-                                    column.append('Error')
-                                    messages.error(request, f"Row {column} has error.", extra_tags='error')
-                        except Exception:
-                            column.append('Error')
-                            messages.error(request, f"Row {column} has error.", extra_tags='error')
+                                    failed_rows.append((line_num, f"Invalid category '{O_Category}' or investor type '{O_InvestorType}'"))
+                            except Exception as row_err:
+                                failed_rows.append((line_num, str(row_err)))
+                        else:
+                            failed_rows.append((line_num, f"Invalid Order Type '{column[1]}', Category '{column[2]}', or Investor Type '{column[3]}'"))
                     else:
-                        column.append('Error')
-                        messages.error(request, f"Row {column} has error.", extra_tags='error')
-                else:
-                    messages.error(request, "File Details are invalid.", extra_tags='error')
+                        failed_rows.append((line_num, "Row has insufficient columns"))
 
-        except Exception:
-            messages.error(request, "File Details are invalid.", extra_tags='error')
+                if pending_details:
+                    OrderDetail.objects.bulk_create(pending_details, batch_size=1000)
+                    pending_details.clear()
+
+        except Exception as file_err:
+            messages.error(request, f"Failed to process CSV file: {file_err}", extra_tags='error')
 
         # Run calculate() for every IPO that was touched
+        _write_upload_progress(progress_path, total_data_rows, total_data_rows, 95, 'finalizing')
         if is_trades_upload:
             for ipo_id in touched_ipo_ids:
                 calculate(ipo_id, request.user)
         else:
-            calculate(IPOid, request.user)
+            if touched_ipo_ids:
+                calculate(IPOid, request.user)
+
+        # Build user-friendly summary banners
+        if success_count > 0:
+            messages.success(request, f"✓ Successfully added {success_count} order{'s' if success_count != 1 else ''}.")
+
+        if failed_rows:
+            details_html = "<ul style='margin-bottom: 0; padding-left: 20px; text-align: left;'>"
+            for r_num, reason in failed_rows[:8]:
+                details_html += f"<li><strong>Row {r_num}:</strong> {reason}</li>"
+            if len(failed_rows) > 8:
+                details_html += f"<li><em>...and {len(failed_rows) - 8} more rows failed.</em></li>"
+            details_html += "</ul>"
+            err_msg = f"<strong>⚠️ {len(failed_rows)} row{'s' if len(failed_rows) != 1 else ''} failed to upload:</strong>{details_html}"
+            messages.error(request, mark_safe(err_msg), extra_tags='error')
+
+        if success_count == 0 and not failed_rows:
+            messages.info(request, "No data rows were found in the uploaded file.")
+
+    _write_upload_progress(progress_path, total_data_rows if 'total_data_rows' in locals() else 0, total_data_rows if 'total_data_rows' in locals() else 0, 100, 'done')
 
     # Redirect back to appropriate page
-    if is_trades_upload:
-        return redirect('/trades')
-    return redirect(f"/{IPOid}/Order/{Groupfilter}/{Ordercatagoryfilter}/{InvestorTypefilter}")
+    if is_ajax:
+        return JsonResponse({'redirect_url': target_url})
+    return redirect(target_url)
 
 
 #dashboard form fun
@@ -10707,6 +12766,7 @@ def dashboardform(request, IPOid, value):
             if value == 'B':
                 return redirect(f"/{IPOid}/Dashboard/B")
             if value == 'C':
+                auto_fill_settled_zero_allotment(IPOid, request.user)
                 calculate(IPOid, request.user)
                 return redirect(f"/{IPOid}/Dashboard/C")
         return redirect(f"/{IPOid}/Dashboard/A")
@@ -10756,15 +12816,534 @@ def dashboardform(request, IPOid, value):
             if value == 'B':
                 return redirect(f"/{IPOid}/Dashboard/B")
             if value == 'C':
+                auto_fill_settled_zero_allotment(IPOid, request.user)
                 calculate(IPOid, request.user)
                 return redirect(f"/{IPOid}/Dashboard/C")
         return redirect(f"/{IPOid}/Dashboard/A")
 
+
+def _dashboard_order_totals(products, ipo):
+    """
+    One query for the quantity sums + one for the order rows -> {(category, investor, order_type): (quantity, amount)}.
+
+    amount = sum(Rate * Quantity); for "Subject To" orders with Method == "Premium" the amount uses
+    lot_size * Rate * Quantity (the same rule the dashboards always used).
+
+    The amounts are added up in Python, row by row in id order, with exactly the same arithmetic as the
+    original per-order loops, so the numbers are identical to before (a database SUM adds in a different
+    order and can differ in the last digit). Only plain tuples are loaded - no model instances and no
+    per-combination queries.
+    """
+    quantities = {}
+    for r in products.values("OrderType", "OrderCategory", "InvestorType").annotate(qty=Sum("Quantity")):
+        quantities[(r["OrderCategory"], r["InvestorType"], r["OrderType"])] = r["qty"] or 0
+
+    amounts = {}
+    lot_sizes = {}
+    premium_terms = {"BUY": [], "SELL": []}
+    rows = products.order_by("id").values_list(
+        "OrderType", "OrderCategory", "InvestorType", "Method", "Rate", "Quantity")
+    for order_type, category, investor, method, rate, qty in rows:
+        rate = float(rate or 0)
+        qty = float(qty or 0)
+        key = (category, investor, order_type)
+        if category == "Premium":
+            # the original used the built-in sum() here (compensated float summation on Python 3.12+),
+            # so keep using sum() over the same terms in the same order
+            if order_type in premium_terms:
+                premium_terms[order_type].append(qty * rate)
+            continue
+        if category == "Subject To" and (method or "") == "Premium":
+            if investor not in lot_sizes:
+                lot_sizes[investor] = get_ipo_lot_size(ipo, investor)
+            amounts[key] = amounts.get(key, 0.0) + (lot_sizes[investor] * rate * qty)
+        else:
+            amounts[key] = amounts.get(key, 0.0) + (rate * qty)
+
+    totals = {key: (quantities.get(key, 0), amounts.get(key, 0.0))
+              for key in set(quantities) | set(amounts)}
+    # Premium is reported per order type across all investors: ("Premium", None, order_type)
+    for order_type, terms in premium_terms.items():
+        premium_qty = sum(q for (cat, _inv, ot), q in quantities.items() if cat == "Premium" and ot == order_type)
+        totals[("Premium", None, order_type)] = (premium_qty, sum(terms))
+    return totals
+
+
+def _order_rate_amount(category, method, investor, rate, qty, ipo):
+    """Rate * quantity of one order, for the average rate of a remark on the hover cards.
+    Subject To is per share: a normal order's rate is per application, so rate * quantity / lot size; a premium order's
+    rate already is per share, so rate * quantity (the dashboards' lot size * rate * quantity, divided by the lot size)."""
+    rate, qty = float(rate or 0), float(qty or 0)
+    if category == "Subject To" and (method or "") != "Premium":
+        return rate * qty / get_ipo_lot_size(ipo, investor)
+    return rate * qty
+
+
+def _premium_totals(totals):
+    """(buy_qty, buy_amount, sell_qty, sell_amount) for the Premium category."""
+    buy_qty, buy_amount = totals.get(("Premium", None, "BUY"), (0, 0))
+    sell_qty, sell_amount = totals.get(("Premium", None, "SELL"), (0, 0))
+    return buy_qty, buy_amount, sell_qty, sell_amount
+
+
+def _tip_average(formula, top, bottom, result, note=""):
+    """Hover text for an average: the formula (camelCase names), the numbers behind it and the result (shown with title="...")."""
+    text = f"{formula}\n{top:,.2f} / {bottom:,.0f} = {result}"
+    return text + (f"\n{note}" if note else "")
+
+
+def _tip_net_average(formula, buy_top, sell_top, buy_bottom, sell_bottom, result):
+    return f"{formula}\n|{buy_top:,.2f} - {sell_top:,.2f}| / |{buy_bottom:,.0f} - {sell_bottom:,.0f}| = {result}"
+
+
+def _add_premium_tips(target, buy_amount, buy_qty, sell_amount, sell_qty, net_avg):
+    what = "Average Premium Rate = Sum(Quantity * Rate) / Sum(Quantity)"
+    target['PremiumBUYAvgTip'] = _tip_average(what, buy_amount, buy_qty,
+                                              format_avg_rate((buy_amount / buy_qty) if buy_qty else 0.0), "Buy Orders")
+    target['PremiumSELLAvgTip'] = _tip_average(what, sell_amount, sell_qty,
+                                               format_avg_rate((sell_amount / sell_qty) if sell_qty else 0.0), "Sell Orders")
+    target['PremiumNetAvgTip'] = _tip_net_average(
+        "Net Average = |Buy Amount - Sell Amount| / |Buy Quantity - Sell Quantity|",
+        buy_amount, sell_amount, buy_qty, sell_qty, format_avg_rate(net_avg))
+
+
+def _per_lot_average(amount, count, lot):
+    """(average rate per application) / lotSize: 0.0 when there is nothing to divide."""
+    return ((amount / count) / lot) if count and lot else 0.0
+
+
+def _per_lot_tip(amount, count, lot, result):
+    return (f"Average Rate Per Share = Average Rate Per Subject To Application / Lot Size\n"
+            f"({amount:,.2f} / {count:,.0f}) / {lot:,.0f} = {result}")
+
+
+def calculate_dashboard_averages(IPOid, user):
+    """
+    Computes average rates for Count table (per application) on the Dashboard:
+    - Kostak & Subject To (RETAIL, SHNI, BHNI) for BUY, SELL, and NET
+    - Premium for BUY, SELL, and NET
+    Returns a dictionary of averages keyed e.g. 'KostakRETAILBUYAvg', 'SubjectToSHNINetAvg', 'PremiumBUYAvg', etc.
+
+    Uses a single grouped database query (previously dozens of queries that each loaded every order).
+    """
+    products = Order.objects.filter(user=user, OrderIPOName_id=IPOid)
+    ipo = CurrentIpoName.objects.filter(id=IPOid, user=user).first()
+    totals = _dashboard_order_totals(products, ipo)
+
+    dict_avg = {}
+    for ordercategory in ['Kostak', 'SubjectTo']:
+        cat_key = "Subject To" if ordercategory == "SubjectTo" else ordercategory
+        for investortype in ['RETAIL', 'SHNI', 'BHNI']:
+            buy_count, buy_amt = totals.get((cat_key, investortype, "BUY"), (0.0, 0.0))
+            sell_count, sell_amt = totals.get((cat_key, investortype, "SELL"), (0.0, 0.0))
+
+            for ordertype, count, amount in (("BUY", buy_count, buy_amt), ("SELL", sell_count, sell_amt)):
+                avg_val = (amount / count) if count else 0.0
+                dict_avg[f"{ordercategory}{investortype}{ordertype}Avg"] = format_avg_rate(avg_val)
+                if ordercategory == "SubjectTo":
+                    formula = "Average Rate Per Subject To Application = Total Subject To Application Premium / Subject To Application"
+                    note = f"{ordertype.title()} Orders; Total Subject To Application Premium = Sum(Lot Size * Rate * Quantity)"
+                else:
+                    formula = "Average Rate Per Kostak Application = Total Kostak Application Amount / Kostak Application"
+                    note = f"{ordertype.title()} Orders; Total Kostak Application Amount = Sum(Rate * Quantity)"
+                dict_avg[f"{ordercategory}{investortype}{ordertype}AvgTip"] = _tip_average(
+                    formula, amount, count, format_avg_rate(avg_val), note)
+
+            if ordercategory == "SubjectTo":
+                lot = get_ipo_lot_size(ipo, investortype)
+                for side, count, amount in (("BUY", buy_count, buy_amt), ("SELL", sell_count, sell_amt),
+                                            ("Net", abs(buy_count - sell_count), abs(buy_amt - sell_amt))):
+                    per_lot = format_avg_rate(_per_lot_average(amount, count, lot))
+                    dict_avg[f"{ordercategory}{investortype}{side}AvgPrem"] = per_lot
+                    dict_avg[f"{ordercategory}{investortype}{side}AvgPremTip"] = _per_lot_tip(amount, count, lot, per_lot)
+
+            # NET average for this (category, investor tier)
+            net_c = buy_count - sell_count
+            net_amt = buy_amt - sell_amt
+            net_a = (abs(net_amt) / abs(net_c)) if net_c != 0 else 0.0
+            dict_avg[f"{ordercategory}{investortype}NetAvg"] = format_avg_rate(net_a)
+            dict_avg[f"{ordercategory}{investortype}NetAvgTip"] = _tip_net_average(
+                "Net Average = |Buy Amount - Sell Amount| / |Buy Application - Sell Application|",
+                buy_amt, sell_amt, buy_count, sell_count, format_avg_rate(net_a))
+
+    # Premium BUY, SELL, NET averages
+    prem_buy_count, prem_buy_amount, prem_sell_count, prem_sell_amount = _premium_totals(totals)
+    dict_avg['PremiumBUYAvg'] = format_avg_rate((prem_buy_amount / prem_buy_count) if prem_buy_count else 0.0)
+    dict_avg['PremiumSELLAvg'] = format_avg_rate((prem_sell_amount / prem_sell_count) if prem_sell_count else 0.0)
+
+    prem_net_count = prem_buy_count - prem_sell_count
+    prem_net_amt = prem_buy_amount - prem_sell_amount
+    prem_net_avg = (abs(prem_net_amt) / abs(prem_net_count)) if prem_net_count != 0 else 0.0
+    dict_avg['PremiumNetAvg'] = format_avg_rate(prem_net_avg)
+    _add_premium_tips(dict_avg, prem_buy_amount, prem_buy_count, prem_sell_amount, prem_sell_count, prem_net_avg)
+
+    return dict_avg
+
+def calculate_share_averages(IPOid, user, dashboard_type, shares_dict=None):
+    """
+    Computes average rate per SHARE for Table 2:
+    - Dashboard A: Total Cost / Expected Shares
+    - Dashboard B/C: Total Cost of Allotted Orders / Allotted Shares
+
+    Dashboard A needs two queries; B/C three (orders + allotted applications) instead of one query
+    per allotted application. Amounts are accumulated in the original order so results are unchanged.
+    """
+    dict_share_avg = {}
+    OrdCat = ['Kostak', 'SubjectTo']
+    InvTyp = ['RETAIL', 'SHNI', 'BHNI']
+    ipo = CurrentIpoName.objects.filter(id=IPOid, user=user).first()
+    products = Order.objects.filter(user=user, OrderIPOName_id=IPOid)
+    if shares_dict is None:
+        shares_dict = {}
+
+    totals = _dashboard_order_totals(products, ipo)       # also feeds the Premium block below
+
+    if dashboard_type == 'A':
+        # Dashboard A: Based on expected shares in shares_dict
+        costs = {key: amt for key, (_qty, amt) in totals.items()}
+        shares_for = lambda ordercategory, investortype, side: float(
+            shares_dict.get(f"{ordercategory}{investortype}{side}Shares", 0) or 0)
+    else:
+        # Dashboard B & C: Based on actual allotted shares and allotted orders in OrderDetail.
+        # Cost per allotted application is `rate` (or rate * allotted qty for Subject To premium),
+        # so group by order attributes and combine count / allotted quantity in the database.
+        costs, share_terms = {}, {}
+        allotted = (
+            OrderDetail.objects.filter(user=user, Order__OrderIPOName_id=IPOid)
+            .exclude(AllotedQty__isnull=True).exclude(AllotedQty=0)
+            .order_by("id")
+            .values_list("Order__OrderCategory", "Order__InvestorType", "Order__OrderType",
+                         "Order__Method", "Order__Rate", "AllotedQty")
+        )
+        for category, investor, order_type, method, rate, allotted_qty in allotted:
+            key = (category, investor, order_type)
+            r = float(rate or 0)
+            qty = float(allotted_qty or 0)
+            if category == "Subject To" and (method or "") == "Premium":
+                costs[key] = costs.get(key, 0.0) + (r * qty)
+            else:
+                costs[key] = costs.get(key, 0.0) + r
+            share_terms.setdefault(key, []).append(qty)
+        allotted_shares = {key: sum(terms) for key, terms in share_terms.items()}   # built-in sum, as before
+        shares_for = lambda ordercategory, investortype, side: allotted_shares.get(
+            ("Subject To" if ordercategory == "SubjectTo" else ordercategory, investortype, side), 0.0)
+
+    for ordercategory in OrdCat:
+        cat_key = "Subject To" if ordercategory == "SubjectTo" else ordercategory
+        for investortype in InvTyp:
+            buy_cost = costs.get((cat_key, investortype, "BUY"), 0.0)
+            sell_cost = costs.get((cat_key, investortype, "SELL"), 0.0)
+            buy_shares = shares_for(ordercategory, investortype, "BUY")
+            sell_shares = shares_for(ordercategory, investortype, "SELL")
+
+            buy_avg = (buy_cost / buy_shares) if buy_shares else 0.0
+            dict_share_avg[f"{ordercategory}{investortype}BUYAvg"] = format_avg_rate(buy_avg)
+            sell_avg = (sell_cost / sell_shares) if sell_shares else 0.0
+            dict_share_avg[f"{ordercategory}{investortype}SELLAvg"] = format_avg_rate(sell_avg)
+            if dashboard_type == 'A':
+                if ordercategory == "SubjectTo":
+                    per_share = "Average Cost Per Share = Total Subject To Premium / Expected Shares"
+                    note = "Total Subject To Premium = Sum(Lot Size * Rate * Quantity); Expected Shares come from the Expected Applications form"
+                else:
+                    per_share = "Average Cost Per Share = Total Kostak Amount / Expected Shares"
+                    note = "Total Kostak Amount = Sum(Rate * Quantity); Expected Shares come from the Expected Applications form"
+            else:
+                per_share = "Average Cost Per Share = Allotted Application Cost / Allotted Shares"
+                note = "only applications with an allotted quantity are counted"
+            dict_share_avg[f"{ordercategory}{investortype}BUYAvgTip"] = _tip_average(
+                per_share, buy_cost, buy_shares, format_avg_rate(buy_avg), "Buy Orders; " + note)
+            dict_share_avg[f"{ordercategory}{investortype}SELLAvgTip"] = _tip_average(
+                per_share, sell_cost, sell_shares, format_avg_rate(sell_avg), "Sell Orders; " + note)
+
+            net_cost = buy_cost - sell_cost
+            net_shares = buy_shares - sell_shares
+            net_avg = (abs(net_cost) / abs(net_shares)) if net_shares else 0.0
+            dict_share_avg[f"{ordercategory}{investortype}NetAvg"] = format_avg_rate(net_avg)
+            dict_share_avg[f"{ordercategory}{investortype}NetAvgTip"] = _tip_net_average(
+                "Net Average = |Buy Cost - Sell Cost| / |Buy Shares - Sell Shares|",
+                buy_cost, sell_cost, buy_shares, sell_shares, format_avg_rate(net_avg))
+
+            if dashboard_type == 'A' and ordercategory == "SubjectTo":
+                # Dashboard A: the "premium" choice of the Subject To dropdown is (average rate per application) / lotSize
+                lot = get_ipo_lot_size(ipo, investortype)
+                t_buy_count, t_buy_amt = totals.get((cat_key, investortype, "BUY"), (0.0, 0.0))
+                t_sell_count, t_sell_amt = totals.get((cat_key, investortype, "SELL"), (0.0, 0.0))
+                for side, count, amount, side_shares in (
+                        ("BUY", t_buy_count, t_buy_amt, buy_shares),
+                        ("SELL", t_sell_count, t_sell_amt, sell_shares),
+                        ("Net", abs(t_buy_count - t_sell_count), abs(t_buy_amt - t_sell_amt), net_shares)):
+                    if not side_shares:
+                        continue                                  # no expected shares: the cell stays without an average
+                    per_lot = format_avg_rate(_per_lot_average(amount, count, lot))
+                    dict_share_avg[f"{ordercategory}{investortype}{side}AvgPrem"] = per_lot
+                    dict_share_avg[f"{ordercategory}{investortype}{side}AvgPremTip"] = _per_lot_tip(amount, count, lot, per_lot)
+
+    # Premium is already per share
+    prem_buy_count, prem_buy_amount, prem_sell_count, prem_sell_amount = _premium_totals(totals)
+    dict_share_avg['PremiumBUYAvg'] = format_avg_rate((prem_buy_amount / prem_buy_count) if prem_buy_count else 0.0)
+    dict_share_avg['PremiumSELLAvg'] = format_avg_rate((prem_sell_amount / prem_sell_count) if prem_sell_count else 0.0)
+
+    prem_net_count = prem_buy_count - prem_sell_count
+    prem_net_amt = prem_buy_amount - prem_sell_amount
+    prem_net_avg = (abs(prem_net_amt) / abs(prem_net_count)) if prem_net_count != 0 else 0.0
+    dict_share_avg['PremiumNetAvg'] = format_avg_rate(prem_net_avg)
+    _add_premium_tips(dict_share_avg, prem_buy_amount, prem_buy_count, prem_sell_amount, prem_sell_count, prem_net_avg)
+
+    return dict_share_avg
+
+def format_amount_short(value):
+    """Rupees in the units people read, up to 4 decimals: 96050673.22 -> '9.6051 Cr', 5457116.2 -> '54.5712 Lakh', 15234.5 -> '15.2345 Thousand'."""
+    number = float(value or 0)
+    size, sign = abs(number), "-" if number < 0 else ""
+    unit = ""
+    if size >= 1e7:
+        size, unit = size / 1e7, " Cr"
+    elif size >= 1e5:
+        size, unit = size / 1e5, " Lakh"
+    elif size >= 1e3:
+        size, unit = size / 1e3, " Thousand"
+    text = f"{size:.4f}".rstrip("0").rstrip(".")           # 1.0000 -> 1, 9.6051 stays
+    return f"{sign}{text}{unit}"
+
+
+def _expected_hedge_parts(shares, share_avg, count):
+    """Dashboard A: [(label, net shares, net average)] of every Kostak / Subject To cell and of Premium, taken from the
+    share table the page shows (shares and averages in the same table, so the hedge average can be checked by hand)."""
+    parts = []
+    for ordercategory, name in (("Kostak", "Kostak"), ("SubjectTo", "Subject To")):
+        for investortype in ("RETAIL", "SHNI", "BHNI"):
+            net_shares = float(shares.get(f"{ordercategory}{investortype}Net", 0) or 0)
+            key = "NetAvgPrem" if ordercategory == "SubjectTo" else "NetAvg"      # Subject To: (average per application) / lot size
+            net_avg = float(share_avg.get(f"{ordercategory}{investortype}{key}") or 0)
+            if net_shares and net_avg:
+                parts.append((f"{name} {investortype.title()}", net_shares, net_avg))
+    premium_qty = float(count.get("PremiumDiff", 0) or 0)
+    premium_avg = float(share_avg.get("PremiumNetAvg") or 0)
+    if premium_qty and premium_avg:
+        parts.append(("Premium", premium_qty, premium_avg))
+    return parts
+
+
+def _populate_diff_hedge_metrics(shares, IPOid, ipo, user, expected_parts=None):
+    """Populates Diff_Avg_All, Diff_Avg_No_Opt, Upper_Bound_Price, and total hedge exposure.
+
+    expected_parts (Dashboard A, see _expected_hedge_parts): the cash is Sum(Net Shares * Net Average) of those parts instead
+    of the cash of the allotted applications, so the money and the shares cover the same orders. The Call / Put results at
+    the IPO price are added as before."""
+    total_at_ipo_price, total_at_ipo_price_no_options = calculate_ipo_price_totals(IPOid, user)
+    if expected_parts is not None:
+        options_total = total_at_ipo_price - total_at_ipo_price_no_options
+        total_at_ipo_price_no_options = -sum(q * a for _label, q, a in expected_parts)
+        total_at_ipo_price = total_at_ipo_price_no_options + options_total
+    diff_qty_val = float(shares.get('Diff_Qty') or 0)
+    if 'BUYTotal' in shares:                                   # what "Difference Qty" is made of, for the hover
+        bought, sold = float(shares['BUYTotal']), float(shares['SELLTotal'])
+        shares['Diff_Qty_Tip'] = (f"Difference Qty = Share Purchase Qty - Share Sell Qty + NET Premium Count\n"
+                                  f"{bought:,.1f} - {sold:,.1f} + {diff_qty_val - bought + sold:,.1f} = {diff_qty_val:,.1f}")
+    ipo_price_val = float(getattr(ipo, 'IPOPrice', 0) or 0)
+    shares['Upper_Bound_Price'] = format_avg_rate(ipo_price_val) if ipo_price_val else "0"
+
+    if diff_qty_val:
+        avg_all = abs(total_at_ipo_price) / abs(diff_qty_val)
+        avg_no_opt = abs(total_at_ipo_price_no_options) / abs(diff_qty_val)
+        shares['Diff_Avg_All'] = format_avg_rate(avg_all)
+        shares['Diff_Avg_No_Opt'] = format_avg_rate(avg_no_opt)
+        shares['Diff_Hedge_Total_All'] = round(abs(diff_qty_val) * (avg_all + ipo_price_val), 2)
+        shares['Diff_Hedge_Total_No_Opt'] = round(abs(diff_qty_val) * (avg_no_opt + ipo_price_val), 2)
+        counted = ("The total counts only: allotted Kostak / Subject To applications (BUY paid, SELL received), "
+                   "all Premium orders (quantity \u00d7 rate)")
+        if expected_parts is not None:
+            products = " + ".join(f"{q:,.0f} * {a}" for _label, q, a in expected_parts) or "0"
+            shares['Diff_Avg_All_Tip'] = (
+                "Average To Hedge = Sum(Net Shares * Net Average) / Sum(Net Shares)\n" + products
+                + (f"\n+ Call / Put results at the IPO price: {options_total:,.2f}" if options_total else "")
+                + f"\n= {abs(total_at_ipo_price):,.2f} / {abs(diff_qty_val):,.0f} = {shares['Diff_Avg_All']}")
+            shares['Diff_Avg_No_Opt_Tip'] = (
+                "Average To Hedge Without Options = Sum(Net Shares * Net Average) / Sum(Net Shares)\n" + products
+                + f"\n= {abs(total_at_ipo_price_no_options):,.2f} / {abs(diff_qty_val):,.0f} = {shares['Diff_Avg_No_Opt']}")
+        else:
+            shares['Diff_Avg_All_Tip'] = (
+                "Average To Hedge = |Cash At IPO Price| / |Difference Qty|\n"
+                f"|{total_at_ipo_price:,.2f}| / {abs(diff_qty_val):,.0f} = {shares['Diff_Avg_All']}\n"
+                + counted + " and the Call / Put results at the IPO price.")
+            shares['Diff_Avg_No_Opt_Tip'] = (
+                "Average To Hedge Without Options = |Cash At IPO Price| / |Difference Qty|\n"
+                f"|{total_at_ipo_price_no_options:,.2f}| / {abs(diff_qty_val):,.0f} = {shares['Diff_Avg_No_Opt']}\n"
+                + counted + ".")
+    else:
+        shares['Diff_Avg_All'] = ""
+        shares['Diff_Avg_No_Opt'] = ""
+        shares['Diff_Hedge_Total_All'] = 0.0
+        shares['Diff_Hedge_Total_No_Opt'] = 0.0
+
+    for key in ('All', 'No_Opt'):                      # the exposure as the page shows it: 9.61 Cr (the full amount on hover)
+        amount = shares[f'Diff_Hedge_Total_{key}']
+        shares[f'Diff_Hedge_Total_{key}_Short'] = format_amount_short(amount)
+        shares[f'Diff_Hedge_Total_{key}_Full'] = f"{amount:,.2f}"
+
+    shares['Diff_Total_All'] = total_at_ipo_price
+    shares['Diff_Total_No_Opt'] = total_at_ipo_price_no_options
+
+
+def calculate_ipo_price_totals(IPOid, user):
+    """
+    Return (total_with_options, total_without_options)
+    evaluated at the IPO price.
+
+    Keeps the existing float-based billing behavior.
+    """
+    raw_ipo_price = (
+        CurrentIpoName.objects
+        .values_list("IPOPrice", flat=True)
+        .get(id=IPOid, user=user)
+    )
+    ipo_price = float(raw_ipo_price or 0)
+
+    entry_total = 0.0
+
+    detail_rows = (
+        OrderDetail.objects
+        .filter(user=user, Order__OrderIPOName_id=IPOid)
+        .values_list(
+            "AllotedQty",
+            "Order__OrderCategory",
+            "Order__OrderType",
+            "Order__Rate",
+            "Order__Method",
+        )
+        .iterator(chunk_size=2000)
+    )
+
+    for allotted, category, order_type, raw_rate, method in detail_rows:
+        if category == "Kostak":
+            # zero allotment still counts;
+            # only a NULL allotment is skipped.
+            if allotted is None:
+                continue
+            amount = float(raw_rate or 0)
+
+        elif category == "Subject To":
+            if not allotted:
+                continue
+            amount = float(raw_rate or 0)
+            if method == "Premium":
+                amount *= allotted
+
+        else:
+            continue
+
+        entry_total += -amount if order_type == "BUY" else amount
+
+    premium_total = 0.0
+    options_total = 0.0
+
+    order_rows = (
+        Order.objects
+        .filter(
+            user=user,
+            OrderIPOName_id=IPOid,
+            OrderCategory__in=("Premium", "CALL", "PUT"),
+        )
+        .values_list(
+            "Quantity",
+            "Rate",
+            "OrderType",
+            "OrderCategory",
+            "Method",
+        )
+        .iterator(chunk_size=2000)
+    )
+
+    for raw_qty, raw_rate, order_type, category, method in order_rows:
+        qty = float(raw_qty or 0)
+        rate = float(raw_rate or 0)
+        is_buy = order_type == "BUY"
+        
+        # Cash paid on BUY, received on SELL.
+        premium_cashflow = qty * (-rate if is_buy else rate)
+
+        if category == "Premium":
+            premium_total += premium_cashflow
+            continue
+
+        # Preserve the old behavior for a missing or invalid strike.
+        try:
+            strike = float(method or 0)
+        except (TypeError, ValueError):
+            strike = 0.0
+
+        exercise_price = ipo_price + strike
+        if category == "CALL":
+            intrinsic = (ipo_price - exercise_price) * qty
+        else:  # PUT
+            intrinsic = (exercise_price - ipo_price) * qty
+
+        payout = intrinsic if intrinsic > 0 else 0.0
+        options_total += premium_cashflow + (
+            payout if is_buy else -payout
+        )
+
+    total_without_options = entry_total + premium_total
+    total_with_options = total_without_options + options_total
+
+    return total_with_options, total_without_options
+
 #dashboard fun
+def _rate_formula_tips(ipo, premium, margin, retail, shni, bhni, expected=None):
+    """Hover formulas for the rate tables of Dashboards A and B: what each figure is made of, with its numbers.
+    `expected` (Dashboard A): the expected applications of (retail, SHNI, BHNI), for the top table."""
+    def number(value):
+        try:
+            return float(value or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    shares = (("Retail", ipo.LotSizeRetail, ipo.RetailPercentage, retail), ("SHNI", ipo.LotSizeSHNI, ipo.SHNIPercentage, shni),
+              ("BHNI", ipo.LotSizeBHNI, ipo.BHNIPercentage, bhni))
+    for i, (name, lot, percentage, rates) in enumerate(shares):
+        lot = number(lot)
+        for key, label, made_of, factor in (
+                ('BaseSubjectToRate', 'Subject Rate', 'Lot Size', f"{lot:,.0f}"),
+                ('BaseKostakRate', 'Kostak Rate', 'Avg Share Per Application', f"{number(rates.get('AvgShare')):,.2f}")):
+            if key not in rates:
+                continue
+            base = number(rates[key])
+            with_margin = rates.get('SubjectToRateForCustomer' if label == 'Subject Rate' else 'kostakRateForCustomer')
+            rates[f'{key}Tip'] = f"{label} = IPO Premium x {made_of}\n{premium:,.2f} x {factor} = {base:,.2f}"
+            rates[f'{key}MarginTip'] = f"{label} With Profit Margin = {label} - Profit Margin\n" + (
+                f"{base:,.2f} - {margin:,.2f}% = {number(with_margin):,.2f}" if margin is not None
+                else "Profit Margin Is Not Set")
+        if expected is None:
+            continue
+        one_time, times = number(rates.get('ApplicationFor1Time')), number(rates.get('NumberOfTimeIPO'))
+        rates['ApplicationFor1TimeTip'] = (
+            "Application For One Time = IPO Size (Cr) x Category % x 1,00,00,000 / (IPO Price x Lot Size)\n"
+            f"{number(ipo.TotalIPOSzie):,.10g} x {number(percentage):g}% x 1,00,00,000 / "
+            f"({number(ipo.IPOPrice):g} x {lot:g}) = {one_time:,.0f}")
+        rates['NumberOfTimeIPOTip'] = ("IPO Subscription = Expected Applications / Application For One Time\n"
+                                       f"{number(expected[i]):,.0f} / {one_time:,.0f} = {times:,.1f}")
+        rates['AvgShareTip'] = ("Avg Share Per Application = Lot Size / IPO Subscription (Not More Than The Lot Size)\n"
+                                f"{lot:g} / {times:,.1f} = {number(rates.get('AvgShare')):,.1f}")
+
+
+def _allotment_checked(ipoid, user):
+    """True once an application of this IPO has an allotted quantity (0 included). The zeros the app writes itself
+    for squared-off applications (auto_fill_settled_zero_allotment) are not a check."""
+    entry = OrderDetail.objects.filter(user=user, Order__OrderIPOName_id=ipoid)
+    if entry.filter(AllotedQty__gt=0).exists():
+        return True
+    zeros = entry.filter(AllotedQty=0)
+    return any(zeros.filter(Order__OrderType=side).exclude(
+                   id__in=get_squared_off_ids(entry.filter(Order__OrderType=side), user, ipoid, side)).exists()
+               for side in ('BUY', 'SELL'))
+
+
 @ allowed_users(allowed_roles=['Broker'])
 def dashboard(request, IPOid, value):
 
     IPOName = CurrentIpoName.objects.get(id=IPOid, user=request.user)
+
+    if value == 'open':          # the Analysis links: B once the allotment is checked, A until then
+        return redirect(f"/{IPOid}/Dashboard/{'B' if _allotment_checked(IPOid, request.user) else 'A'}")
 
     if IPOName.IPOType == "SME":
 
@@ -11623,6 +14202,8 @@ def dashboard(request, IPOid, value):
             count['PremiumNet'] = count['PremiumBUYCount'] - count['PremiumSELLCount']
             count['PremiumDiff'] = count['PremiumBUYCount'] - count['PremiumSELLCount']
 
+            _rate_formula_tips(IPO, IPOPremium, ProfitMargin, retail, shni, bhni)
+
             shares = {}
 
             shares['SELLTotal'] = 0
@@ -11664,6 +14245,9 @@ def dashboard(request, IPOid, value):
                     shares['SELLTotal'] += sell_qty
             
             shares['Diff_Qty'] = shares['BUYTotal'] - shares['SELLTotal'] + count['PremiumDiff']
+
+            # Calculate average rates at IPO Price
+            _populate_diff_hedge_metrics(shares, IPOid, IPO, request.user)
 
             AmountSum = products.aggregate(Sum('Amount'))['Amount__sum']        
             if AmountSum == None:
@@ -11749,7 +14333,9 @@ def dashboard(request, IPOid, value):
             shares['ALLOTEDBUY'] = shares['RETAILBUYAlloted'] + shares['SHNIBUYAlloted'] + shares['BHNIBUYAlloted']
             shares['ALLOTEDSELL'] = shares['RETAILSELLAlloted'] + shares['SHNISELLAlloted'] + shares['BHNISELLAlloted']
         
-            return render(request, 'Bdashboard.html', {'Premium':IPOPremium, 'ProfitMargin':ProfitMargin, 'retail':retail,'shni':shni,'bhni':bhni,'ExpectedProfitLoss':ExpectedProfitLoss,'shares':shares,'count':count, 'IPOName': IPO, 'IPOid': IPOid})
+            avg = calculate_dashboard_averages(IPOid, request.user)
+            share_avg = calculate_share_averages(IPOid, request.user, 'B', shares)
+            return render(request, 'Bdashboard.html', {'Premium':IPOPremium, 'ProfitMargin':ProfitMargin, 'retail':retail,'shni':shni,'bhni':bhni,'ExpectedProfitLoss':ExpectedProfitLoss,'shares':shares,'count':count, 'avg': avg, 'share_avg': share_avg, 'IPOName': IPO, 'IPOid': IPOid})
     
         if value == 'C':
             IPO = IPOName
@@ -11872,6 +14458,9 @@ def dashboard(request, IPOid, value):
             
             shares['Diff_Qty'] = shares['BUYTotal'] - shares['SELLTotal'] + count['PremiumDiff']
 
+            # Calculate average rates at IPO Price
+            _populate_diff_hedge_metrics(shares, IPOid, IPO, request.user)
+
             AmountSum = products.aggregate(Sum('Amount'))['Amount__sum']        
             if AmountSum == None:
                 AmountSum=0
@@ -11958,7 +14547,9 @@ def dashboard(request, IPOid, value):
             shares['ALLOTEDBUY'] = shares['RETAILBUYAlloted'] + shares['SHNIBUYAlloted'] + shares['BHNIBUYAlloted']
             shares['ALLOTEDSELL'] = shares['RETAILSELLAlloted'] + shares['SHNISELLAlloted'] + shares['BHNISELLAlloted']
 
-            return render(request, 'Cdashboard.html', {'retail':retail,'shni':shni,'bhni':bhni,'ExpectedProfitLoss':ExpectedProfitLoss,'shares':shares,'count':count, 'IPOName': IPO, 'IPOid': IPOid})
+            avg = calculate_dashboard_averages(IPOid, request.user)
+            share_avg = calculate_share_averages(IPOid, request.user, 'C', shares)
+            return render(request, 'Cdashboard.html', {'retail':retail,'shni':shni,'bhni':bhni,'ExpectedProfitLoss':ExpectedProfitLoss,'ExpectedProfitLossTip':f"Profit Or Loss = Sum Of Amount Of All BUY And SELL Orders Of This IPO\n= {ExpectedProfitLoss:,.2f}",'shares':shares,'count':count, 'avg': avg, 'share_avg': share_avg, 'IPOName': IPO, 'IPOid': IPOid})
 
         IPO = IPOName
         retail = {}
@@ -12039,11 +14630,11 @@ def dashboard(request, IPOid, value):
             shni["AvgShare"] = 0
             bhni["AvgShare"] = 0
     
-        if retail["AvgShare"] > IPO.LotSizeRetail:
+        if IPO.LotSizeRetail is not None and retail["AvgShare"] > IPO.LotSizeRetail:
             retail["AvgShare"] = IPO.LotSizeRetail
-        if shni["AvgShare"] > IPO.LotSizeSHNI:
+        if IPO.LotSizeSHNI is not None and shni["AvgShare"] > IPO.LotSizeSHNI:
             shni["AvgShare"] = IPO.LotSizeSHNI
-        if bhni["AvgShare"] > IPO.LotSizeBHNI:
+        if IPO.LotSizeBHNI is not None and bhni["AvgShare"] > IPO.LotSizeBHNI:
             bhni["AvgShare"] = IPO.LotSizeBHNI
 
         try:
@@ -12168,6 +14759,11 @@ def dashboard(request, IPOid, value):
     
         shares['Diff_Qty'] = shares['BUYTotal'] - shares['SELLTotal'] + count['PremiumDiff']
 
+        # Calculate average rates at IPO Price: Sum(Net Shares * Net Average) of the share table / Difference Qty
+        share_avg = calculate_share_averages(IPOid, request.user, 'A', shares)
+        _populate_diff_hedge_metrics(shares, IPOid, IPO, request.user,
+                                     expected_parts=_expected_hedge_parts(shares, share_avg, count))
+
         rate_data = (
             OrderDetail.objects
             .filter(user=request.user, Order__OrderIPOName_id=IPOid)
@@ -12190,7 +14786,10 @@ def dashboard(request, IPOid, value):
         except:
             ExpectedProfitLoss = 0
     
-        return render(request, 'dashboard.html', {'ExpectedProfitLoss':ExpectedProfitLoss, 'shares':shares,'count':count, 'retail':retail, 'shni':shni, 'bhni':bhni, 'IPOName': IPO, 'IPOid': IPOid, 'ExpecetdSHNIApplication': ExpecetdSHNIApplication, 'ExpecetdBHNIApplication': ExpecetdBHNIApplication, 'ExpecetdRetailApplication': ExpecetdRetailApplication, 'IpoPricePerShare': "{:.0f}".format(IPO.IPOPrice), 'ProfitMargin': ProfitMargin, 'Premium': IPOPremium})
+        avg = calculate_dashboard_averages(IPOid, request.user)
+        _rate_formula_tips(IPO, IPOPremium, ProfitMargin, retail, shni, bhni,
+                           (IPO.ExpecetdRetailApplication, IPO.ExpecetdSHNIApplication, IPO.ExpecetdBHNIApplication))
+        return render(request, 'dashboard.html', {'ExpectedProfitLoss':ExpectedProfitLoss, 'shares':shares,'count':count, 'avg': avg, 'share_avg': share_avg, 'retail':retail, 'shni':shni, 'bhni':bhni, 'IPOName': IPO, 'IPOid': IPOid, 'ExpecetdSHNIApplication': ExpecetdSHNIApplication, 'ExpecetdBHNIApplication': ExpecetdBHNIApplication, 'ExpecetdRetailApplication': ExpecetdRetailApplication, 'IpoPricePerShare': "{:.0f}".format(IPO.IPOPrice), 'ProfitMargin': ProfitMargin, 'Premium': IPOPremium})
 
 @sync_to_async
 def Od_DataUpdate_save(u_id,O_id,PreOpenPrice):
@@ -12210,348 +14809,12 @@ async def Order_Details_update(Qty,u_id,O_id,PreOpenPrice):
 def Order_Details_update_sync(Qty, u_id, O_id, PreOpenPrice):
     async_to_sync(Order_Details_update)(Qty, u_id, O_id, PreOpenPrice)
 
-@ allowed_users(allowed_roles=['Broker', 'Customer'])
-def sell(request, IPOid,selectgroup=None):
+@allowed_users(allowed_roles=['Broker', 'Customer'])
+def sell(request, IPOid, selectgroup=None):
+    """SELL page: the shared order entry page (home/order_entry_views.py)."""
+    return order_entry(request, IPOid, 'SELL', selectgroup)
 
-    userid = request.user
-    uid = request.user
-    entry = GroupDetail.objects.filter(user=userid)
-    IPOName = CurrentIpoName.objects.get(id=IPOid, user=userid)
-    IPOType = IPOName.IPOType
-    PreOpenPrice = IPOName.PreOpenPrice
-    Ratelist = RateList(user=userid, RateListIPOName=IPOName, kostakSellRate=0, KostakSellQty=0, SubjecToSellRate=0, SubjecToSellQty=0,
-                             PremiumSellRate=0, PremiumSellQty=0)
 
-    product = Order.objects.filter(
-            user=userid, OrderIPOName_id=IPOid).order_by('-id')
-
-    if request.method == "POST":
-        user = request.user
-        Group = request.POST.get('item_id', '').strip()
-        if not Group:
-            messages.error(request, "Please select a group before placing an order.")
-            return redirect(f'/{IPOid}/SELL')
-            
-        try:
-            gid = GroupDetail.objects.get(GroupName=Group, user=userid).id
-        except GroupDetail.DoesNotExist:
-            messages.error(request, f"The selected group '{Group}' does not exist.")
-            return redirect(f'/{IPOid}/SELL')
-        KostakRate = request.POST.get('KostakRate', '')
-        SubjectToRate = request.POST.get('SubjectToRate', '')
-        PremiumRate = request.POST.get('PremiumRate', '')
-        KostakRateBHNI = request.POST.get('KostakRateBHNI', '')
-        SubjectToRateBHNI = request.POST.get('SubjectToRateBHNI', '')   
-        KostakRateSHNI = request.POST.get('KostakRateSHNI', '')
-        SubjectToRateSHNI = request.POST.get('SubjectToRateSHNI', '')
-        KostakQTY = request.POST.get('KostakQTY', '')
-        SubjectToQTY = request.POST.get('SubjectToQTY', '')
-        KostakQTYSHNI = request.POST.get('KostakQTYSHNI', '')
-        SubjectToQTYSHNI = request.POST.get('SubjectToQTYSHNI', '')
-        KostakQTYBHNI = request.POST.get('KostakQTYBHNI', '')
-        SubjectToQTYBHNI = request.POST.get('SubjectToQTYBHNI', '')
-        PremiumQTY = request.POST.get('PremiumQTY', '')   
-    
-        CallQty = request.POST.get('CallQTY', '')
-        CallRate = request.POST.get('CallRate', '')
-        CallStrikePrice = request.POST.get('CallStrikePrice', '')
-    
-        PutQTY = request.POST.get('PutQTY', '')
-        PutRate = request.POST.get('PutRate', '')
-        PutStrikePrice = request.POST.get('PutStrikePrice', '')
-        placeOrderOnly = request.POST.get('placeOrderOnly', False)
-        DateTime = request.POST.get('datetime', '')
-        OrderDate = DateTime[0:10]
-        OrderTime = DateTime[11:19]
-    
-    
-
-        # Extract remark data from tags input and text field
-        remark_tags_str = request.POST.get('remark_tags', '').strip()
-        remark_text = request.POST.get('remark_text', '').strip()
-    
-        # Build remark JSON
-        remark_json = {}
-        if remark_tags_str:
-            try:
-                import json
-                remark_tags = json.loads(remark_tags_str)
-                if remark_tags:  # If there are any tags
-                    remark_json['tags'] = remark_tags
-            except json.JSONDecodeError:
-                pass  # If JSON parsing fails, skip tags
-    
-        if remark_text:
-            remark_json['text'] = remark_text
-    
-        # Set to None if empty
-        remark_json = remark_json if remark_json else None
-
-    
-        a = 0
-
-        if KostakQTY != '' and KostakQTY != "0" and KostakRate != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'RETAIL',
-                          OrderCategory='Kostak', OrderType="SELL", Quantity=KostakQTY, Rate=KostakRate, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-        
-            O_limit  = CustomUser.objects.get( username = user)
-    
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(KostakQTY)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/SELL')
-            try:
-                order.save()
-                a = 1
-                # Order_Details_update_sync(KostakQTY, uid, order.id, PreOpenPrice)
-                # sync_to_async(Order_Details_update_sync)(KostakQTY, uid, order.id, PreOpenPrice)
-                # asyncio.create_task(Order_Details_update(KostakQTY,uid,order.id,PreOpenPrice))
-
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(KostakQTY))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a=0
-        
-        if KostakQTYSHNI != '' and KostakQTYSHNI != "0" and KostakRateSHNI != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'SHNI',
-                          OrderCategory='Kostak', OrderType="SELL", Quantity=KostakQTYSHNI, Rate=KostakRateSHNI, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-        
-            O_limit  = CustomUser.objects.get( username = user)
-    
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(KostakQTYSHNI)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/SELL')
-            try:    
-                order.save()
-                a = 1
-            
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(KostakQTYSHNI))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a=0
-    
-        if KostakQTYBHNI != '' and KostakQTYBHNI != "0" and KostakRateBHNI != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'BHNI',
-                          OrderCategory='Kostak', OrderType="SELL", Quantity=KostakQTYBHNI, Rate=KostakRateBHNI, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-        
-            O_limit  = CustomUser.objects.get( username = user)
-    
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(KostakQTYBHNI)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/SELL')
-            try:
-                order.save()
-                a = 1
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(KostakQTYBHNI))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a=0
-    
-        if SubjectToQTY != '' and SubjectToQTY != "0" and SubjectToRate!= '':
-            if request.POST.get('subjectToIsPremiumRetail', '') != None and request.POST.get('subjectToIsPremiumRetail', '') != '' and request.POST.get('subjectToIsPremiumRetail', '') == 'on':
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'RETAIL',
-                             OrderCategory='Subject To', OrderType="SELL", Quantity=SubjectToQTY, Rate=SubjectToRate, OrderDate=OrderDate, OrderTime = OrderTime,Method = 'Premium', remark=remark_json)
-            else:
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'RETAIL',
-                             OrderCategory='Subject To', OrderType="SELL", Quantity=SubjectToQTY, Rate=SubjectToRate, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-             
-            O_limit  = CustomUser.objects.get( username = user)
-    
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(SubjectToQTY)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/SELL')
-            try:
-                order.save()
-                a = 1
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(SubjectToQTY))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a=0
-    
-        if SubjectToQTYSHNI != '' and SubjectToQTYSHNI != "0" and SubjectToRateSHNI != '':
-            if request.POST.get("subjectToIsPremiumSHNI",'') !=None and request.POST.get("subjectToIsPremiumSHNI",'') != '' and request.POST.get("subjectToIsPremiumSHNI",'') == 'on':
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'SHNI',
-                             OrderCategory='Subject To', OrderType="SELL", Quantity=SubjectToQTYSHNI, Rate=SubjectToRateSHNI, OrderDate=OrderDate, OrderTime = OrderTime,Method = 'Premium', remark=remark_json)
-            else:
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'SHNI',
-                             OrderCategory='Subject To', OrderType="SELL", Quantity=SubjectToQTYSHNI, Rate=SubjectToRateSHNI, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-        
-            O_limit  = CustomUser.objects.get( username = user)
-    
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(SubjectToQTYBHNI)
-                Limit  = int(O_limit.Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/SELL')
-            try:
-                order.save()
-                a = 1
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(SubjectToQTYSHNI))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a=0
-    
-        if SubjectToQTYBHNI != '' and SubjectToQTYBHNI != "0" and SubjectToRateBHNI != '':
-            if request.POST.get("subjectToIsPremiumBHNI",'') !=None and request.POST.get("subjectToIsPremiumBHNI",'') != '' and request.POST.get("subjectToIsPremiumBHNI",'') == 'on':
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'BHNI',
-                             OrderCategory='Subject To', OrderType="SELL", Quantity=SubjectToQTYBHNI, Rate=SubjectToRateBHNI, OrderDate=OrderDate, OrderTime = OrderTime,Method = 'Premium', remark=remark_json)
-            else:
-                order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType = 'BHNI',
-                         OrderCategory='Subject To', OrderType="SELL", Quantity=SubjectToQTYBHNI, Rate=SubjectToRateBHNI, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-        
-            O_limit  = CustomUser.objects.get( username = user)
-    
-            if O_limit.Order_limit is not None :
-                BUY_Count = OrderDetail.objects.filter(user=user , Order__OrderIPOName_id= IPOid).count()
-                Sum_Qty = int(BUY_Count) + int(SubjectToQTYBHNI)
-                Limit  = int(O_limit.Order_limit)
-
-                if BUY_Count >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                    return redirect(f'/{IPOid}/SELL')
-            try:
-                order.save()
-                a = 1
-                orderdetails = [
-                    OrderDetail(user=uid, Order_id=order.id, PreOpenPrice=PreOpenPrice)
-                    for _ in range(int(SubjectToQTYBHNI))
-                ]
-                OrderDetail.objects.bulk_create(orderdetails)
-            except:
-                a=0
-    
-        if PremiumQTY != '' and PremiumQTY != "0" and PremiumRate != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType ='PREMIUM',
-                            OrderCategory='Premium', OrderType="SELL", Quantity=PremiumQTY, Rate=PremiumRate, OrderDate=OrderDate, OrderTime = OrderTime, remark=remark_json)
-        
-            PRI_limit  = CustomUser.objects.get( username = user)
-        
-            if PRI_limit.Premium_Order_limit is not None :
-                Order_type = "Premium"
-                Pri_QTY = Order.objects.filter(user=user , OrderIPOName_id= IPOid , OrderCategory=Order_type).aggregate(Sum('Quantity'))['Quantity__sum']
-                Pri_QTY = Pri_QTY if Pri_QTY is not None else 0
-                Sum_Qty = int(Pri_QTY) + int(PremiumQTY)
-                Limit  = int(PRI_limit.Premium_Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} Premium shares QTY.")
-                    return redirect(f'/{IPOid}/SELL')
-            try:
-                order.save()
-                entry2 = Order.objects.get(user=request.user, id=order.id)
-                calculate(IPOid, request.user,entry2.id)
-                a = 1
-            except:
-                a=0
-    
-        if CallQty != '' and CallQty != "0" and CallRate != '' and CallStrikePrice != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType ='OPTIONS',
-                    OrderCategory='CALL', OrderType="SELL", Quantity=CallQty, Rate=CallRate, OrderDate=OrderDate, OrderTime = OrderTime,Method=CallStrikePrice, remark=remark_json)
-        
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Premium_Order_limit is not None :
-                Order_type = "Premium"
-                Pri_QTY = Order.objects.filter(user=user , OrderIPOName_id= IPOid , OrderCategory=Order_type).aggregate(Sum('Quantity'))['Quantity__sum'] 
-                Pri_QTY = Pri_QTY if Pri_QTY is not None else 0
-                Sum_Qty = int(Pri_QTY) + int(PremiumQTY)
-                Limit  = int(O_limit.Premium_Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} Premium shares QTY.")
-                    return redirect(f'/{IPOid}/SELL')
-            
-            try:
-                order.save()
-                entry2 = Order.objects.get(user=request.user, id=order.id)
-                calculate(IPOid, request.user,entry2.id)
-                a = 1
-            except:
-                a==0
-            
-        if PutQTY != '' and PutQTY != "0" and PutRate != '' and PutStrikePrice != '':
-            order = Order(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType ='OPTIONS',
-                    OrderCategory='PUT', OrderType="SELL", Quantity=PutQTY, Rate=PutRate, OrderDate=OrderDate, OrderTime = OrderTime,Method=PutStrikePrice, remark=remark_json)
-        
-            O_limit  = CustomUser.objects.get( username = user)
-            if O_limit.Premium_Order_limit is not None :
-                Order_type = "Premium"
-                Pri_QTY = Order.objects.filter(user=user , OrderIPOName_id= IPOid , OrderCategory=Order_type).aggregate(Sum('Quantity'))['Quantity__sum'] 
-                Pri_QTY = Pri_QTY if Pri_QTY is not None else 0
-                Sum_Qty = int(Pri_QTY) + int(PremiumQTY)
-                Limit  = int(O_limit.Premium_Order_limit)
-
-                if Sum_Qty >= Limit + 1:
-                    messages.error(request, f"You have reached the limit of {Limit} Premium shares QTY.")
-                    return redirect(f'/{IPOid}/SELL')
-            
-            try:
-                order.save()
-                entry2 = Order.objects.get(user=request.user, id=order.id)
-                calculate(IPOid, request.user,entry2.id)
-                a = 1
-            except:
-                a==0
-        if a == 1:
-            if placeOrderOnly:
-                messages.success(request, 'Sell order placed successfully.')
-            else:
-                messages.success(request, 'Sell order placed successfully. Telegram message sent successfully ')
-            return JsonResponse({'status':'success','message':'SELL order placed successfully'})
-            # return render(request, 'sell.html')
-        
-        else:
-            messages.error(request, 'Sell order was not placed. Please try again.')
-            return JsonResponse({'status':'error','message':'SELL order dose not placed'})
-        
-
-    if selectgroup!=None:
-        selectgroup=unquote(selectgroup)
-    else:
-        if Order.objects.count() > 0:
-            selectgroup = Order.objects.latest('id').OrderGroup.GroupName
-        else:
-            selectgroup = None
-
-    return render(request, 'sell.html', {'product':product,'Group': entry.order_by('GroupName'), 'Ratelist': Ratelist, 'IPOName': IPOName, 'IPOid': IPOid,"order_type": "SELL", 'selectgroup': selectgroup})
-
-#order fun
 @ allowed_users(allowed_roles=['Broker', 'Customer'])
 def OrderFunction(request, IPOid):
     if request.user.groups.all()[0].name == 'Broker':
@@ -12563,11 +14826,6 @@ def OrderFunction(request, IPOid):
         products = Order.objects.filter(
             user=userid, OrderIPOName_id=IPOid, OrderGroup_id=request.user.Group_id)
     IPO = CurrentIpoName.objects.get(id=IPOid, user=userid)
-    Group = GroupDetail.objects.filter(user=userid)
-    Groupfilter = 'All'
-    OrderCategoryFilter = 'All'
-    InvestorTypeFilter = 'All'
-
     OrdCat = ['Kostak','SubjectTo','CALL','PUT']
     InvTyp = ['RETAIL','SHNI','BHNI','OPTIONS']
     OrdTyp = ['BUY','SELL']
@@ -12581,6 +14839,8 @@ def OrderFunction(request, IPOid):
     Groupfilter = req_data.get('Groupfilter', 'All')
     OrderCategoryFilter = req_data.get('OrderCategoryFilter', 'All')
     InvestorTypeFilter = req_data.get('InvestorTypeFilter', 'All')
+    RateFilterValue = req_data.get('RateFilterValue', 'All')
+    RemarkFilterValue = req_data.get('RemarkFilterValue', 'All')
     SearchQuery = req_data.get('SearchQuery', '').strip()
 
     if Groupfilter == '' or Groupfilter is None:
@@ -12589,18 +14849,49 @@ def OrderFunction(request, IPOid):
         OrderCategoryFilter = 'All'
     if InvestorTypeFilter == '' or InvestorTypeFilter is None:
         InvestorTypeFilter = 'All'
+    if RemarkFilterValue == '' or RemarkFilterValue is None:
+        RemarkFilterValue = 'All'
+
+    Group, available_categories, available_investor_types = get_dynamic_filter_options(
+        products, userid, Groupfilter, OrderCategoryFilter, InvestorTypeFilter
+    )
 
     # Validate and apply filters
     if is_valid_queryparam(Groupfilter) and Groupfilter != 'All':
         products = products.filter(OrderGroup__GroupName=Groupfilter)
     if is_valid_queryparam(OrderCategoryFilter) and OrderCategoryFilter != 'All':
-        products = products.filter(OrderCategory=OrderCategoryFilter)
+        if OrderCategoryFilter == 'Subject To':
+            products = products.filter(Q(OrderCategory='Subject To') | Q(OrderCategory='SubjectTo'))
+        else:
+            products = products.filter(OrderCategory=OrderCategoryFilter)
     if is_valid_queryparam(InvestorTypeFilter) and InvestorTypeFilter != 'All':
-        products = products.filter(InvestorType=InvestorTypeFilter)
+        products = products.filter(InvestorType__iexact=InvestorTypeFilter)
+
+    if RateFilterValue != 'All':
+        try:
+            rate_val = float(RateFilterValue)
+            products = products.filter(Rate=rate_val)
+        except (ValueError, TypeError):
+            pass
+
+    raw_remarks = list(products.exclude(remark__isnull=True).values_list('remark', flat=True).distinct())
+    remark_map = {}
+    for raw_r in raw_remarks:
+        formatted = format_remark(raw_r)
+        if formatted:
+            remark_map.setdefault(formatted, []).append(raw_r)
+    unique_remarks = sorted(remark_map.keys(), key=str.casefold)
+
+    if is_valid_queryparam(RemarkFilterValue) and RemarkFilterValue != 'All':
+        if RemarkFilterValue in remark_map:
+            products = products.filter(remark_in_q('remark', remark_map[RemarkFilterValue]))
+        else:
+            products = products.filter(remark__icontains=RemarkFilterValue)
+
+    unique_rates = list(products.values_list('Rate', flat=True).distinct().order_by('Rate'))
+    unique_rates = [rate for rate in unique_rates if rate is not None]
 
     if SearchQuery:
-        from django.db.models import Q, CharField
-        from django.db.models.functions import Cast
         search_date = SearchQuery
         try:
             date_part = SearchQuery.split('|')[0].strip()
@@ -12611,7 +14902,9 @@ def OrderFunction(request, IPOid):
         products = products.annotate(
             rate_str=Cast('Rate', CharField()),
             qty_str=Cast('Quantity', CharField()),
+            amount_str=Cast('Amount', CharField()),
             date_str=Cast('OrderDate', CharField()),
+            remark_str=Cast('remark', CharField())
         ).filter(
             Q(OrderGroup__GroupName__icontains=SearchQuery) |
             Q(OrderType__icontains=SearchQuery) |
@@ -12620,9 +14913,11 @@ def OrderFunction(request, IPOid):
             Q(Method__icontains=SearchQuery) |
             Q(rate_str__icontains=SearchQuery) |
             Q(qty_str__icontains=SearchQuery) |
+            Q(amount_str__icontains=SearchQuery) |
             Q(date_str__icontains=search_date) |
-            Q(remark__icontains=SearchQuery)
-        )
+            Q(remark_str__icontains=SearchQuery) |
+            Q(orderdetail__OrderDetailPANNo__PANNo__icontains=SearchQuery)
+        ).distinct()
 
     aggregates = (
         products
@@ -12664,14 +14959,7 @@ def OrderFunction(request, IPOid):
                     if cat == key_category and inv == investortype and ot == ordertype:
                         # Apply your "Subject To" premium logic here
                         if cat == "Subject To" and method == "Premium":
-                            if investortype == "RETAIL":
-                                lot_size = IPO.LotSizeRetail
-                            elif investortype == "SHNI":
-                                lot_size = IPO.LotSizeSHNI
-                            elif investortype == "BHNI":
-                                lot_size = IPO.LotSizeBHNI
-                            else:
-                                lot_size = 1
+                            lot_size = get_ipo_lot_size(IPO, investortype)
                             total_amount += (lot_size * v["amount"])
                         elif investortype == "OPTIONS" and ordercategory in ["CALL", "PUT"]:
                         
@@ -12709,8 +14997,14 @@ def OrderFunction(request, IPOid):
 
                 # Save into dicts
                 dict_count[f"{dict_key_prefix}Count"] = total_count
-                dict_avg[f"{dict_key_prefix}Avg"] = (total_amount / total_count) if total_count else 0
+                avg_app = (total_amount / total_count) if total_count else 0
+                dict_avg[f"{dict_key_prefix}Avg"] = avg_app
                 dict_amount[f"{dict_key_prefix}Amount"] = total_amount
+
+                if ordercategory in ["Subject To", "SubjectTo"]:
+                    lot_size = get_ipo_lot_size(IPO, investortype)
+                    dict_avg[f"{dict_key_prefix}AvgApp"] = avg_app
+                    dict_avg[f"{dict_key_prefix}AvgPrem"] = (avg_app / lot_size) if (total_count and lot_size) else 0
         
     net_count = {}
     net_avg = {}
@@ -12749,6 +15043,13 @@ def OrderFunction(request, IPOid):
             net_count[f"{key_prefix}Count"] = net_c
             net_avg[f"{key_prefix}Avg"] = round(net_a, 2)
             net_amount[f"{key_prefix}Amount"] = round(net_amt, 2)
+
+            if ordercategory in ["Subject To", "SubjectTo"]:
+                lot_size = get_ipo_lot_size(IPO, investortype)
+                net_avg[f"{key_prefix}AvgApp"] = round(net_a, 2)
+                net_avg[f"{key_prefix}AvgPrem"] = round((net_a / lot_size), 2) if lot_size else 0
+
+    compute_status_category_totals(dict_count, dict_avg, dict_amount, net_count, net_avg, net_amount, IPO)
         
     product = products.order_by('-OrderDate','-OrderTime')
 
@@ -12870,14 +15171,7 @@ def OrderFunction(request, IPOid):
                         if cat == key_category and inv == investortype and ot == ordertype:
                             # Apply your "Subject To" premium logic here
                             if cat == "Subject To" and method == "Premium":
-                                if investortype == "RETAIL":
-                                    lot_size = IPO.LotSizeRetail
-                                elif investortype == "SHNI":
-                                    lot_size = IPO.LotSizeSHNI
-                                elif investortype == "BHNI":
-                                    lot_size = IPO.LotSizeBHNI
-                                else:
-                                    lot_size = 1
+                                lot_size = get_ipo_lot_size(IPO, investortype)
                                 total_amount += (lot_size * v["amount"])
                             elif investortype == "OPTIONS" and ordercategory in ["CALL", "PUT"]:
                         
@@ -12915,8 +15209,14 @@ def OrderFunction(request, IPOid):
 
                     # Save into dicts
                     dict_count[f"{dict_key_prefix}Count"] = total_count
-                    dict_avg[f"{dict_key_prefix}Avg"] = (total_amount / total_count) if total_count else 0
+                    avg_app = (total_amount / total_count) if total_count else 0
+                    dict_avg[f"{dict_key_prefix}Avg"] = avg_app
                     dict_amount[f"{dict_key_prefix}Amount"] = total_amount
+
+                    if ordercategory in ["Subject To", "SubjectTo"]:
+                        lot_size = get_ipo_lot_size(IPO, investortype)
+                        dict_avg[f"{dict_key_prefix}AvgApp"] = avg_app
+                        dict_avg[f"{dict_key_prefix}AvgPrem"] = (avg_app / lot_size) if (total_count and lot_size) else 0
             
         for ordercategory in OrdCat:
             for investortype in InvTyp:
@@ -12950,6 +15250,13 @@ def OrderFunction(request, IPOid):
                 net_count[f"{key_prefix}Count"] = net_c
                 net_avg[f"{key_prefix}Avg"] = round(net_a, 2)
                 net_amount[f"{key_prefix}Amount"] = round(net_amt, 2)
+
+                if ordercategory in ["Subject To", "SubjectTo"]:
+                    lot_size = get_ipo_lot_size(IPO, investortype)
+                    net_avg[f"{key_prefix}AvgApp"] = round(net_a, 2)
+                    net_avg[f"{key_prefix}AvgPrem"] = round((net_a / lot_size), 2) if lot_size else 0
+
+        compute_status_category_totals(dict_count, dict_avg, dict_amount, net_count, net_avg, net_amount, IPO)
             
         product = products.order_by('-OrderDate','-OrderTime')
     
@@ -13085,14 +15392,33 @@ def OrderFunction(request, IPOid):
     IPOName = IPO
     products = product
     products = products.select_related("OrderGroup")
+    
+    sort_mapping = {
+        1: 'OrderGroup__GroupName',
+        2: 'OrderType',
+        3: 'OrderCategory',
+        4: 'Method',
+    }
+    col_offset = 0
+    if IPOName.IPOType == "MAINBOARD":
+        sort_mapping[5] = 'InvestorType'
+        col_offset = 1
+
+    sort_mapping[5 + col_offset] = 'Quantity'
+    sort_mapping[6 + col_offset] = 'Rate'
+    sort_mapping[7 + col_offset] = ('OrderDate', 'OrderTime')
+    sort_mapping[10 + col_offset] = 'remark'
+
+    products, sort_col, sort_dir = apply_global_sorting(products, request, sort_mapping)
+
     if page_size == 'All':
         all_rows = True
         paginator = Paginator(products,max(len(products), 1))
-        page_number = request.GET.get('page','1')
+        page_number = request.POST.get('page') or request.GET.get('page','1')
         page_obj = paginator.get_page(page_number)
     else:
-        paginator = Paginator(products, page_size)
-        page_number = request.GET.get('page','1')
+        paginator = Paginator(products, _rows_per_page(page_size))
+        page_number = request.POST.get('page') or request.GET.get('page','1')
         page_obj = paginator.get_page(page_number)
     
 
@@ -13118,7 +15444,7 @@ def OrderFunction(request, IPOid):
     df = pd.DataFrame.from_records(Data)
     html_table = "<table class=\"table-bordered sortable\" >"
     html_table = "<thead><tr class='text-center text-nowrap'>"
-    html_table += "<th><input type='checkbox' id='select-all-orders' style='cursor:pointer;'> Sr No.</th>"
+    html_table += "<th><input type='checkbox' id='select-all-orders' style='cursor:pointer;' onclick='event.stopPropagation()'> Sr No.</th>"
     html_table += "<th>Group Name</th>"
     html_table += "<th>Order Type</th>"
     html_table += "<th>Order Category</th>"
@@ -13129,7 +15455,9 @@ def OrderFunction(request, IPOid):
     html_table += "<th>Rate</th>"
     # html_table += "<th>Date and Time</th>"
     # html_table += "<th>Action &nbsp;</th>"
-    html_table += "<th>Date and Time</th>"
+    html_table += "<th class='skip-export'>Date and Time</th>"
+    html_table += "<th class='export-only'>Date</th>"
+    html_table += "<th class='export-only'>Time</th>"
     html_table += "<th class='remark-col'>Remark</th>"
     html_table += "<th class='skip-export'>Action &nbsp;</th>"
     html_table += "</tr></thead>\n"
@@ -13145,7 +15473,7 @@ def OrderFunction(request, IPOid):
     
         html_table += "<tr style='text-align: center;'>"
         html_table += f"<td><input type='checkbox' class='order-checkbox' value='{row.id}' style='cursor:pointer;'> {row.sr_no}</td>"
-        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{row.OrderGroup}','All','All')\" title=\"Double-click to filter by this Group\">{row.OrderGroup}</td>"
+        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{escapejs(row.OrderGroup)}','All','All')\" title=\"Double-click to filter by this Group\">{escape(row.OrderGroup)}</td>"
         html_table += f"<td >{row.OrderType}</td>"
         html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','{row.OrderCategory}','All')\" title=\"Double-click to filter by this Order Category\">{row.OrderCategory}</td>"
         # if row.InvestorType == 'OPTIONS':
@@ -13158,13 +15486,15 @@ def OrderFunction(request, IPOid):
         if IPOName.IPOType == "MAINBOARD":
             html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','All','{row.InvestorType}')\" title=\"Double-click to filter by this Investor Type\">{row.InvestorType}</td>"
         if row.OrderCategory != 'Premium' and row.InvestorType != 'OPTIONS':
-            html_table += f"<td><a href='/{IPOid}/OrderDetail/{row.OrderType}/{row.OrderGroup}/{ row.OrderCategory }/{row.InvestorType}/{ row.Date.strftime('%Y%m%d') }/{row.Time.strftime('%H%M%S')}{row.id}' style='color:blue; text-decoration: underline; '> {row.Quantity} </a></td>"
+            html_table += f"<td><a href='/{IPOid}/OrderDetail/{row.OrderType}/{escape(row.OrderGroup)}/{ row.OrderCategory }/{row.InvestorType}/{ row.Date.strftime('%Y%m%d') }/{row.Time.strftime('%H%M%S')}{row.id}' style='color:blue; text-decoration: underline; '> {row.Quantity} </a></td>"
         else:
             html_table += f"<td>{row.Quantity}</td>"
-        html_table += f"<td>{row.Rate}</td>"
+        html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','{escapejs(Groupfilter)}','{escapejs(OrderCategoryFilter)}','{escapejs(InvestorTypeFilter)}','{row.Rate}')\" title=\"Double-click to filter by this Rate\" style=\"cursor: pointer;\">{row.Rate}</td>"
         html_table += f"<td class='skip-export'>{formatted_datetime}</td>"
-        safe_remark = str(row.Remark).replace("'", "\\'").replace('"', '&quot;') if (row.Remark and str(row.Remark).lower() not in ("nan", "none")) else ""
-        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ str(row.Remark) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
+        html_table += f"<td class='export-only'>{export_date}</td>"
+        html_table += f"<td class='export-only'>{export_time}</td>"
+        safe_remark = escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ("nan", "none")) else ""
+        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
         if IPOName.IPOType == "MAINBOARD":
             url = f'/{IPOid}/EditOrder/{ row.id }/{Groupfilter}/{OrderCategoryFilter}/{InvestorTypeFilter}?page={page_number}'
         else:
@@ -13175,7 +15505,41 @@ def OrderFunction(request, IPOid):
         html_table += "</tr>\n"
     html_table += "</tbody></table>"
 
-    return render(request, 'Order.html', {'Group': Group.order_by('GroupName'), 'html_table': html_table, 'IPOid': IPOid, 'IPOName': IPO, 'Groupfilter': Groupfilter, 'OrderCategoryFilter': OrderCategoryFilter,'category_totals': category_totals,'strike_prices': strike_prices,'grand_total': grand_total, 'InvestorTypeFilter': InvestorTypeFilter,'PremiumBuyAmount':PremiumBuyAmount,'PremiumNetAmount':PremiumNetAmount,'PremiumSellAmount':PremiumSellAmount ,'dict_count': dict_count, 'net_count':net_count ,'net_avg':net_avg ,'net_amount':net_amount ,'dict_amount':dict_amount,'dict_avg': dict_avg,'PremiumNetCount':PremiumNetCount,'PremiumNetCount':"{:.2f}".format(PremiumNetCount),'PremiumNetAvg':PremiumNetAvg,'PremiumNetAvg':"{:.2f}".format(PremiumNetAvg), 'PremiumBuyCount':PremiumBuyCount,'PremiumSellCount':PremiumSellCount,'PremiumSellAvg':"{:.2f}".format(PremiumSellAvg),'PremiumBuyAvg':"{:.2f}".format(PremiumBuyAvg),'page_obj': page_obj,'Order_page_size':page_size, 'SearchQuery': SearchQuery})
+    return render(request, 'Order.html', {
+        'Group': Group.order_by('GroupName'), 
+        'available_categories': available_categories, 
+        'available_investor_types': available_investor_types, 
+        'html_table': html_table, 
+        'IPOid': IPOid, 
+        'IPOName': IPO, 
+        'Groupfilter': Groupfilter, 
+        'OrderCategoryFilter': OrderCategoryFilter,
+        'category_totals': category_totals,
+        'strike_prices': strike_prices,
+        'grand_total': grand_total, 
+        'InvestorTypeFilter': InvestorTypeFilter, 'RateFilterValue': RateFilterValue, 'RemarkFilterValue': RemarkFilterValue, 'unique_rates': unique_rates, 'unique_remarks': unique_remarks,
+        'PremiumBuyAmount':PremiumBuyAmount,
+        'PremiumNetAmount':PremiumNetAmount,
+        'PremiumSellAmount':PremiumSellAmount,
+        'dict_count': dict_count, 
+        'net_count':net_count,
+        'net_avg':net_avg,
+        'net_amount':net_amount,
+        'dict_amount':dict_amount,
+        'dict_avg': dict_avg,
+        'PremiumNetCount':"{:.2f}".format(PremiumNetCount),
+        'PremiumNetAvg':"{:.2f}".format(PremiumNetAvg), 
+        'PremiumBuyCount':PremiumBuyCount,
+        'PremiumSellCount':PremiumSellCount,
+        'PremiumSellAvg':"{:.2f}".format(PremiumSellAvg),
+        'PremiumBuyAvg':"{:.2f}".format(PremiumBuyAvg),
+        'page_obj': page_obj,
+        'Order_page_size':page_size, 
+        'SearchQuery': SearchQuery,
+        'sort_col': sort_col,
+        'sort_dir': sort_dir
+    })
+
 
 def loginUser(request):
     if request.method == "POST":
@@ -13183,12 +15547,29 @@ def loginUser(request):
         password = request.POST.get('password')
         user = authenticate(username=username, password=password)
 
+        # The name must be typed exactly as it was registered ("SampleUser" logs in only as "SampleUser").
+        # authenticate() asks the database for the name, and MySQL compares names without caring about case
+        # (and ignores trailing spaces), so "sampleuser" would otherwise log in as "SampleUser" on the website but not
+        # in the desktop app (SQLite). Signup already refuses a name that differs from an existing one only by
+        # case, so two accounts can never be told apart by case alone.
+        if user is not None and user.username != username:
+            user = None
+
         if user is not None:
             Ex_Date  = CustomUser.objects.get( username = user)
-            Ex_Date =  Ex_Date.Expiry_Date
-            if Ex_Date < now().date():
+            Ex_Date_val =  Ex_Date.Expiry_Date
+            if Ex_Date_val < now().date():
                 messages.error(request, 'Your account has expired. Please contact support.')
                 return render(request, 'login.html')
+                
+            if Ex_Date.two_factor_enabled:
+                if two_fa_seconds_left(user.id):
+                    messages.error(request, two_fa_lock_message(user.id))
+                    return render(request, 'login.html')
+                request.session['pre_auth_user_id'] = user.id
+                request.session['2fa_attempts'] = 0
+                return redirect('verify_2fa')
+                
             login(request, user)
             return redirect("/")
 
@@ -13204,7 +15585,332 @@ def logoutUser(request):
     return redirect("/login")
 
 
+DISPOSABLE_EMAIL_DOMAINS = {
+    'mailinator.com', 'tempmail.com', 'guerrillamail.com', '10minutemail.com',
+    'trashmail.com', 'throwawaymail.com', 'yopmail.com', 'sharklasers.com',
+    'getairmail.com', 'dispostable.com', 'fakeinbox.com', 'fakemailgenerator.com',
+    'tempail.com', 'temp-mail.org', 'dropmail.me', 'mohmal.com', 'inboxkitten.com',
+    'generator.email', 'mytemp.email', 'crazymailing.com', 'burnermail.io',
+    'emailondeck.com', 'tempmailo.com', 'minutemailbox.com', 'internxt.com',
+    'maildrop.cc', 'getnada.com', 'generator.email', 'trashmail.net', 'tempr.email'
+}
+
+
+def is_valid_email_domain(email):
+    """
+    Validates that:
+    1. The email domain is not in the disposable/temporary email blocklist.
+    2. The domain has active mail-resolvable DNS records.
+    """
+    try:
+        parts = email.split('@')
+        if len(parts) != 2:
+            return False, "Invalid email address format."
+        
+        domain = parts[1].strip().lower()
+
+        if domain in DISPOSABLE_EMAIL_DOMAINS:
+            return False, "Disposable or temporary email addresses are not permitted. Please use a valid personal or business email."
+
+        # Verify domain resolves via DNS
+        try:
+            socket.getaddrinfo(domain, 25, proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            return False, "The email domain could not be resolved or does not exist. Please check your email address."
+
+        return True, ""
+    except Exception as e:
+        return False, "Unable to validate email domain at this time."
+
+
+def send_signup_email_otp(recipient_email, otp_code):
+    """
+    Sends a 6-digit OTP verification code via Gmail SMTP to the user's email.
+    Uses credentials strictly from the environment (.env) or Django settings.
+    """
+    subject = "Your Verification Code - 30-Day Free Trial"
+    body = f"""Hello,
+
+Thank you for signing up for the 30-Day Free Trial!
+
+Your 6-digit email verification code is:
+
+    {otp_code}
+
+This code is valid for 10 minutes. If you did not initiate this request, please ignore this email.
+
+Best regards,
+IPO Utility Support Team
+"""
+    # Fetch credentials strictly from Admin (superuser) in the database
+    admin_user = CustomUser.objects.filter(
+        is_superuser=True,
+        email__isnull=False,
+        AppPassword__isnull=False
+    ).exclude(email='').exclude(AppPassword='').first()
+
+    if not admin_user or not admin_user.email or not admin_user.AppPassword:
+        raise Exception("Email service is not configured. Please set Email and AppPassword on the admin user in Django Admin.")
+
+    sender_email = admin_user.email.strip()
+    sender_password = admin_user.AppPassword.strip().replace(' ', '')
+
+    msg = MIMEMultipart()
+    msg['Subject'] = subject
+    msg['From'] = f"IPO Utility <{sender_email}>"
+    msg['To'] = recipient_email
+    msg.attach(MIMEText(body, 'plain'))
+
+    with smtplib.SMTP('smtp.gmail.com', 587, timeout=12) as server:
+        server.ehlo()
+        server.starttls()
+        server.ehlo()
+        server.login(sender_email, sender_password)
+        server.send_message(msg)
+
+
+def signupUser(request):
+    if getattr(settings, 'IS_EXE', False):
+        messages.error(request, 'User registration is not available in desktop application mode.')
+        return redirect('login')
+
+    if request.user.is_authenticated:
+        return redirect("/")
+
+    if request.method == "POST":
+        full_name = request.POST.get('full_name', '').strip()
+        mobile = request.POST.get('mobile', '').strip()
+        email = request.POST.get('email', '').strip().lower()
+        username = request.POST.get('username', '').strip()
+        password = request.POST.get('password', '')
+        confirm_password = request.POST.get('confirm_password', '')
+        referred_by = request.POST.get('referred_by', '').strip()
+
+        context = {
+            'full_name': full_name,
+            'mobile': mobile,
+            'email': email,
+            'username': username,
+            'referred_by': referred_by
+        }
+
+        # 1. Basic validation
+        if not (full_name and mobile and email and username and password and confirm_password):
+            messages.error(request, 'All fields are required.')
+            return render(request, 'signup.html', context)
+
+        # Full Name: max 50 chars, letters and spaces only
+        if len(full_name) > 50:
+            messages.error(request, 'Full Name cannot exceed 50 characters.')
+            return render(request, 'signup.html', context)
+        if not re.match(r'^[a-zA-Z\s]+$', full_name):
+            messages.error(request, 'Full Name should only contain letters and spaces.')
+            return render(request, 'signup.html', context)
+
+        # Mobile: strictly 10 digits
+        if not re.match(r'^\d{10}$', mobile):
+            messages.error(request, 'Mobile number must be strictly a 10-digit number.')
+            return render(request, 'signup.html', context)
+
+        # Username: only letters, numbers, @, and _ (no spaces, max 30 chars)
+        if len(username) > 30:
+            messages.error(request, 'Username cannot exceed 30 characters.')
+            return render(request, 'signup.html', context)
+        if not re.match(r'^[a-zA-Z0-9@_]+$', username):
+            messages.error(request, 'Username can only contain letters, numbers, @, and _ without spaces.')
+            return render(request, 'signup.html', context)
+
+        # Password: min 6 and max 12 characters
+        if len(password) < 6 or len(password) > 12:
+            messages.error(request, 'Password must be between 6 and 12 characters.')
+            return render(request, 'signup.html', context)
+
+        if password != confirm_password:
+            messages.error(request, 'Passwords do not match.')
+            return render(request, 'signup.html', context)
+
+        # Referred By (optional): max 50 characters
+        if referred_by and len(referred_by) > 50:
+            messages.error(request, 'Referred By cannot exceed 50 characters.')
+            return render(request, 'signup.html', context)
+
+        # 2. Check Uniqueness
+        if CustomUser.objects.filter(username__iexact=username).exists():
+            messages.error(request, 'This username is already taken. Please choose another.')
+            return render(request, 'signup.html', context)
+
+        if CustomUser.objects.filter(email__iexact=email).exists():
+            messages.error(request, 'An account with this email address already exists.')
+            return render(request, 'signup.html', context)
+
+        if CustomUser.objects.filter(Mobileno=mobile).exists():
+            messages.error(request, 'An account with this mobile number already exists.')
+            return render(request, 'signup.html', context)
+
+        # 3. Check for Disposable Email and Active Domain Resolution
+        is_valid, err_msg = is_valid_email_domain(email)
+        if not is_valid:
+            messages.error(request, err_msg)
+            return render(request, 'signup.html', context)
+
+        # 4. Generate 6-digit OTP and send via Email
+        otp_code = f"{random.randint(100000, 999999)}"
+
+        try:
+            send_signup_email_otp(email, otp_code)
+        except Exception as e:
+            messages.error(request, f'Failed to send verification email: {str(e)}')
+            return render(request, 'signup.html', context)
+
+        # Store pending registration in session
+        request.session['signup_pending_user'] = {
+            'username': username,
+            'email': email,
+            'password': password,
+            'full_name': full_name,
+            'mobile': mobile,
+            'referred_by': referred_by,
+        }
+        request.session['signup_otp'] = otp_code
+        request.session['signup_otp_created_at'] = time.time()
+        request.session['signup_otp_attempts'] = 0
+
+        return redirect('verify_email_otp')
+
+    return render(request, 'signup.html')
+
+
+def verify_email_otp(request):
+    if getattr(settings, 'IS_EXE', False):
+        messages.error(request, 'User registration is not available in desktop application mode.')
+        return redirect('login')
+
+    if request.user.is_authenticated:
+        return redirect("/")
+
+    pending_user = request.session.get('signup_pending_user')
+    expected_otp = request.session.get('signup_otp')
+    otp_created_at = request.session.get('signup_otp_created_at', 0)
+
+    if not pending_user or not expected_otp:
+        messages.error(request, 'No registration session found. Please sign up again.')
+        return redirect('signup')
+
+    email = pending_user.get('email', '')
+
+    if request.method == "POST":
+        entered_otp = request.POST.get('otp', '').strip()
+        now_ts = time.time()
+
+        # Check OTP expiry (10 minutes = 600 seconds)
+        if now_ts - otp_created_at > 600:
+            messages.error(request, 'The verification code has expired. Please click Resend OTP.')
+            return render(request, 'verify_email_otp.html', {'email': email})
+
+        # Check attempts
+        attempts = request.session.get('signup_otp_attempts', 0) + 1
+        request.session['signup_otp_attempts'] = attempts
+        if attempts > 5:
+            # Clear session on brute force attempt
+            request.session.pop('signup_pending_user', None)
+            request.session.pop('signup_otp', None)
+            request.session.pop('signup_otp_created_at', None)
+            request.session.pop('signup_otp_attempts', None)
+            messages.error(request, 'Too many incorrect attempts. Please sign up again.')
+            return redirect('signup')
+
+        if entered_otp != expected_otp:
+            messages.error(request, f'Invalid verification code. {6 - attempts} attempt(s) remaining.')
+            return render(request, 'verify_email_otp.html', {'email': email})
+
+        # The name was free when the form was filled in, but the verification code takes minutes: somebody
+        # else may have registered "sampleuser" meanwhile (SQLite has no case-insensitive unique name, MySQL
+        # would raise an error at the insert). Check again, ignoring case, right before the account is made.
+        if CustomUser.objects.filter(username__iexact=pending_user['username']).exists():
+            for key in ('signup_pending_user', 'signup_otp', 'signup_otp_created_at', 'signup_otp_attempts'):
+                request.session.pop(key, None)
+            messages.error(request, 'This username was taken in the meantime. Please sign up again with another one.')
+            return redirect('signup')
+
+        # OTP verified! Create trial user in DB
+        trial_expiry = now().date() + timedelta(days=30)
+        ref_val = pending_user.get('referred_by', '').strip()
+        last_name_val = f"referred by {ref_val}" if ref_val else ""
+
+        try:
+            user = CustomUser.objects.create_user(
+                username=pending_user['username'],
+                email=pending_user['email'],
+                password=pending_user['password'],
+                first_name=pending_user['full_name'],
+                last_name=last_name_val,
+                Mobileno=pending_user['mobile'],
+                Expiry_Date=trial_expiry,
+                Allotment_access=True,
+                allotment_daily_limit=2500,
+                Order_limit=None,
+                Client_limit=None,
+                IPO_limit=None,
+                Group_limit=None,
+                Premium_Order_limit=None
+            )
+
+            # Assign to Broker group
+            broker_group = Group.objects.filter(name='Broker').first()
+            if broker_group:
+                user.groups.add(broker_group)
+
+            # Clean session
+            request.session.pop('signup_pending_user', None)
+            request.session.pop('signup_otp', None)
+            request.session.pop('signup_otp_created_at', None)
+            request.session.pop('signup_otp_attempts', None)
+
+            # Auto login
+            login(request, user)
+            return redirect("/")
+        except Exception as e:
+            messages.error(request, f'Registration failed: {str(e)}')
+            return render(request, 'verify_email_otp.html', {'email': email})
+
+    return render(request, 'verify_email_otp.html', {'email': email})
+
+
+def resend_email_otp(request):
+    if request.user.is_authenticated:
+        return redirect("/")
+
+    if request.method == "POST":
+        pending_user = request.session.get('signup_pending_user')
+        if not pending_user:
+            messages.error(request, 'No active registration session found. Please sign up.')
+            return redirect('signup')
+
+        otp_created_at = request.session.get('signup_otp_created_at', 0)
+        # 60s cooldown
+        if time.time() - otp_created_at < 60:
+            messages.error(request, 'Please wait 60 seconds before requesting a new code.')
+            return redirect('verify_email_otp')
+
+        new_otp = f"{random.randint(100000, 999999)}"
+        email = pending_user.get('email')
+
+        try:
+            send_signup_email_otp(email, new_otp)
+            request.session['signup_otp'] = new_otp
+            request.session['signup_otp_created_at'] = time.time()
+            request.session['signup_otp_attempts'] = 0
+            messages.success(request, 'A new verification code has been sent to your email.')
+        except Exception as e:
+            messages.error(request, f'Failed to resend code: {str(e)}')
+
+        return redirect('verify_email_otp')
+
+    return redirect('verify_email_otp')
+
+
 @allowed_users(allowed_roles=['Broker'])
+@require_POST
 def DeleteAllOrders(request, IPOid):
     """
     DELETES all Orders, OrderDetails, and RateLists for an IPO and 
@@ -13220,61 +15926,64 @@ def DeleteAllOrders(request, IPOid):
         return redirect("/")
 
     # --- 1. FETCH DATA BEFORE DELETION (FOR EXPORT) ---
+    order_rows = Order.objects.filter(
+        user=user, OrderIPOName_id=IPOid
+    ).values_list(
+        'OrderGroup__GroupName', 'OrderType', 'OrderCategory', 'InvestorType',
+        'Quantity', 'Rate', 'Method', 'OrderDate', 'OrderTime'
+    )
+    detail_rows = OrderDetail.objects.filter(
+        user=user, Order__OrderIPOName_id=IPOid
+    ).values_list(
+        'Order__OrderGroup__GroupName', 'Order__OrderType', 'Order__OrderCategory', 'Order__InvestorType',
+        'OrderDetailPANNo__PANNo', 'OrderDetailPANNo__Name', 'ApplicationNumber', 'DematNumber',
+        'AllotedQty', 'Order__Rate', 'Order__Method', 'PreOpenPrice', 'Amount'
+    )
 
-    # We must fetch ALL Order records because the reupload CSV format corresponds 
-    # directly to the Order table structure.
-    all_orders_qs = Order.objects.filter(user=user, OrderIPOName_id=IPOid).select_related('OrderGroup')
-    order_details_qs = OrderDetail.objects.filter(user=user, Order__OrderIPOName_id=IPOid)
+    reupload_data = [
+        [
+            grp_name,
+            o_type,
+            o_cat,
+            inv_type or 'RETAIL',
+            qty,
+            rate,
+            method or '',
+            o_date.strftime('%d-%m-%Y') if o_date else '',
+            o_time.strftime('%H:%M:%S') if o_time else '',
+        ]
+        for grp_name, o_type, o_cat, inv_type, qty, rate, method, o_date, o_time in order_rows
+    ]
 
-    reupload_data = [] 
-    detail_data = []
+    detail_data = [
+        [
+            grp_name,
+            o_type,
+            o_cat,
+            inv_type or 'RETAIL',
+            pan_no or '',
+            client_name or '',
+            app_no or '',
+            demat_no or '',
+            alloted_qty if alloted_qty is not None else '',
+            rate,
+            method or '',
+            pre_open,
+            amount,
+        ]
+        for grp_name, o_type, o_cat, inv_type, pan_no, client_name, app_no, demat_no, alloted_qty, rate, method, pre_open, amount in detail_rows
+    ]
 
-    # Process all Order records for the 7-column export format
-    for o in all_orders_qs:
-        # Format date and time for export
-        export_date = o.OrderDate.strftime('%d-%m-%Y') if o.OrderDate else ''
-        export_time = o.OrderTime.strftime('%H:%M:%S') if o.OrderTime else ''
-    
-        reupload_data.append([  
-            o.OrderGroup.GroupName,
-            o.OrderType,
-            o.OrderCategory,
-            o.InvestorType or 'RETAIL', # Default to RETAIL if null/empty
-            o.Quantity,
-            o.Rate,
-            o.Method or '', # Use Method field for StrikPrice
-            export_date,
-            export_time
-        ])
-
-    for od in order_details_qs:
-        pan_no = od.OrderDetailPANNo.PANNo if od.OrderDetailPANNo else ''
-        client_name = od.OrderDetailPANNo.Name if od.OrderDetailPANNo else ''
-    
-        detail_data.append([
-            od.Order.OrderGroup.GroupName,
-            od.Order.OrderType,
-            od.Order.OrderCategory,
-            od.Order.InvestorType or 'RETAIL',
-            pan_no,
-            client_name,
-            od.ApplicationNumber or '',
-            od.DematNumber or '',
-            od.AllotedQty if od.AllotedQty is not None else '',
-            od.Order.Rate,
-            od.Order.Method or '', # StrikPrice for orders
-            od.PreOpenPrice,
-            od.Amount,
-        ])
     # --- 2. PERFORM DELETION ---
-    # Delete related detail records first
-    deleted_details_count, _ = order_details_qs.delete()
+    with transaction.atomic():
+        od_qs = OrderDetail.objects.filter(user=user, Order__OrderIPOName_id=IPOid)
+        deleted_details_count = od_qs._raw_delete(od_qs.db)
 
-    # Delete all main Order records
-    deleted_orders_count, _ = all_orders_qs.delete()
+        ord_qs = Order.objects.filter(user=user, OrderIPOName_id=IPOid)
+        deleted_orders_count = ord_qs._raw_delete(ord_qs.db)
 
-    # Delete RateList
-    RateList.objects.filter(user=user, RateListIPOName_id=IPOid).delete()
+        rl_qs = RateList.objects.filter(user=user, RateListIPOName_id=IPOid)
+        rl_qs._raw_delete(rl_qs.db)
 
     total_orders_deleted = deleted_orders_count
 
@@ -13320,14 +16029,12 @@ def DeleteAllOrders(request, IPOid):
 # Temporary storage for OTP session
 OTP_SESSIONS = {}
 
-@csrf_exempt
 @allowed_users(allowed_roles=['Broker'])
 @require_POST
 def send_telegram_otp(request):
     if request.method == "POST":
         user = request.user
         custom_user = CustomUser.objects.get(username=user)
-        # print(f"Custom User: {custom_user}")
         # Validate required fields
         if not custom_user.TelegramApi_id or not custom_user.TelegramApi_key or not custom_user.Mobileno:
             return JsonResponse({
@@ -13382,7 +16089,6 @@ def send_telegram_otp(request):
             messages.error(request, f'Error sending OTP: {str(e)}')
             return JsonResponse({'status': 'error', 'message': str(e)})
 
-@csrf_exempt
 @allowed_users(allowed_roles=['Broker'])
 @require_POST
 def verify_telegram_otp(request):
@@ -13395,7 +16101,6 @@ def verify_telegram_otp(request):
         session_string = request.POST.get("session_string")
         phone_code_hash = request.POST.get("phone_code_hash")
     
-        # print(f"OTP_SESSIONS: {OTP_SESSIONS}")
         # session_data = OTP_SESSIONS.get(user.username)
 
         # if not session_data:
@@ -13443,9 +16148,30 @@ def user_profile(request):
     user_detail = CustomUser.objects.get(username = user)
     context = {
         'user': user,
-        'user_detail':user_detail,
+        'user_detail': user_detail,
         'expiry_date': user.Expiry_Date,
     }
+    
+    if not user.two_factor_enabled:
+        
+        
+        secret = pyotp.random_base32()
+        request.session['temp_2fa_secret'] = secret
+        generated_codes = generate_backup_codes(5)
+        request.session['temp_backup_codes'] = generated_codes
+        
+        totp = pyotp.TOTP(secret)
+        uri = totp.provisioning_uri(name=f"{user.username}@ipo-utility", issuer_name="IPO-Utility")
+        
+        qr = qrcode.make(uri)
+        buffered = BytesIO()
+        qr.save(buffered, format="PNG")
+        qr_base64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
+        
+        context['two_factor_qr'] = qr_base64
+        context['two_factor_backup_codes'] = generated_codes
+        context['two_factor_secret'] = secret
+        
     return render(request, 'user_profile.html', context)
 
 
@@ -13474,8 +16200,6 @@ def update_user_profile(request):
 
         custom_user.save()
         # return JsonResponse({"status": "success", "message": "Profile updated successfully!"})
-        # print(request.headers)  # Debugging line to check headers
-        # print(request.headers.get('x-requested-with'))
         # # ✅ Check if request is AJAX
         if request.headers.get('x-requested-with') == 'XMLHttpRequest':
             messages.success(request, 'Profile updated successfully!')
@@ -13491,7 +16215,6 @@ def update_user_profile(request):
   # in case you need to make paths dynamic
 
 @login_required
-@csrf_exempt
 def place_order_view(request, IPOid, order_type):
     
     if request.method == "POST":
@@ -13513,7 +16236,6 @@ def place_order_view(request, IPOid, order_type):
             ipo_name = ipo_obj.IPOName
         except CurrentIpoName.DoesNotExist:
             ipo_name = "Unknown IPO"
-        # print(f"Placing order for IPO ID: {IPOid}, Type: {order_type}")
         # Get form fields
         group_id = request.POST.get('item_id')
         datetime_val = request.POST.get('datetime')
@@ -13665,7 +16387,6 @@ def place_order_view(request, IPOid, order_type):
 
 
 @login_required
-@csrf_exempt
 def share_status_telegram(request):
     if request.method != 'POST':
         return JsonResponse({'status': 'error', 'message': 'Invalid method'}, status=405)
@@ -13821,7 +16542,6 @@ def share_status_telegram(request):
         return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
 
 @login_required
-@csrf_exempt
 def send_status_to_telegram(request, IPOid):
     """Send status details to Telegram"""
     if request.method != "POST":
@@ -13884,9 +16604,9 @@ def send_status_to_telegram(request, IPOid):
                                 lot_size = IPOName.LotSizeBHNI
                             amount = ((lot_size*i.Rate)*i.Quantity) + amount
                         else:
-                            amount = i.Rate + amount
+                            amount = (i.Rate * i.Quantity) + amount   # rate x number of applications
                     else:
-                        amount = i.Rate + amount
+                        amount = (i.Rate * i.Quantity) + amount   # rate x number of applications
                     
                 if z == 0:
                     dict_avg[f'{ordercategory}{investortype}{ordertype}Avg'] = 0
@@ -14088,26 +16808,38 @@ def get_wkhtmltoimage_config():
     return None
 
 
-def generate_status_image(context):
-    # context = { 'kostak_data': ..., 'subject_data': ..., etc. }
+# testing
+# def get_wkhtmltoimage_config():
+#     """
+#     Locates wkhtmltoimage executable from PyInstaller bundle, project folder, or system PATH.
+#     """
+#     # 1. Check system PATH first (Linux package or Windows PATH)
+#     exe = shutil.which('wkhtmltoimage') or shutil.which('wkhtmltoimage.exe')
+#     if exe:
+#         try:
+#             return imgkit.config(wkhtmltoimage=exe)
+#         except Exception:
+#             pass
 
-    html = render_to_string('status_table_template.html', context)
+#     # 2. Check PyInstaller bundle (_MEIPASS) and Project root (settings.BASE_DIR)
+#     possible_paths = [
+#         os.path.join(getattr(sys, '_MEIPASS', ''), "wkhtmltoimage.exe"),
+#         os.path.join(settings.BASE_DIR, "wkhtmltoimage.exe"),
+#         os.path.join(settings.BASE_DIR, "wkhtmltoimage"),  # Linux binary in project folder
+#         r"C:\Program Files\wkhtmltopdf\bin\wkhtmltoimage.exe",
+#         r"/usr/bin/wkhtmltoimage",
+#         os.path.join(settings.BASE_DIR, "wkhtmltox", "usr", "bin", "wkhtmltoimage"),
+#     ]
+#     for p in possible_paths:
+#         if p and os.path.exists(p):
+#             try:
+#                 return imgkit.config(wkhtmltoimage=p)
+#             except Exception:
+#                 pass
 
-    options = {
-        # 'disable-smart-shrinking': '',  # remove this line
-        'format': 'png',
-        'quality': '100',
-        'encoding': "UTF-8",
-    }
+#     return None
 
-    # Generate image in memory (not saved to disk)
-    # config = imgkit.config(wkhtmltoimage=r"C:\Program Files\wkhtmltopdf\bin\wkhtmltoimage.exe")
-    config = imgkit.config(wkhtmltoimage=r"/usr/bin/wkhtmltoimage")  # Adjust path as needed
-    
-    img_bytes = imgkit.from_string(html, False, options=options,config=config)
-    buf = io.BytesIO(img_bytes)
-    buf.name = "status_report.png"
-    return buf
+
 
 def generate_status_image(context):
     html = render_to_string('status_table_template.html', context)
@@ -14126,7 +16858,6 @@ def generate_status_image(context):
     return buf
 
 @login_required
-@csrf_exempt
 def generate_group_share_image(request):
     """
     Generates a full-width, crisp PNG image of the group billing details using wkhtmltoimage.
@@ -14210,7 +16941,6 @@ def generate_group_share_image(request):
         # Autocrop excess white space on right & bottom (e.g. when fewer tables like Premium & Net are shown)
         # while keeping full width when wide tables (Kostak, Subject To) are present.
         try:
-            from PIL import ImageChops
             im = Image.open(io.BytesIO(img_bytes))
             bg = Image.new('RGB', im.size, (255, 255, 255))
             diff = ImageChops.difference(im.convert('RGB'), bg)
@@ -14240,7 +16970,6 @@ def get_all_groups(request, IPOid):
     return JsonResponse({'groups': groups})
 
 @login_required
-@csrf_exempt
 def send_status_to_telegram_image(request, IPOid):
     start_time = time.time()
     if request.method != "POST":
@@ -14420,6 +17149,8 @@ def send_status_to_telegram_image(request, IPOid):
                         net_avg[f"{key_prefix}Avg"] = round(net_a, 2)
                         net_amount[f"{key_prefix}Amount"] = round(net_amt, 2)   
                         # Calculate Premium data    
+
+                compute_status_category_totals(dict_count, dict_avg, dict_amount, net_count, net_avg, net_amount, IPO)
 
                 PremiumBuyfilter = products_group.filter(OrderType="BUY",OrderCategory="Premium")
                 # PremiumBuyCount11 = PremiumBuyfilter.aggregate(Sum('Quantity'))
@@ -14704,7 +17435,6 @@ def accounting_view(request):
     # if ipo_name:
     #     ipo_name = unquote(ipo_name)
     #     entries = entries.filter(Q(ipo__IPOName__iexact=ipo_name) | Q(ipo_name__iexact=ipo_name))
-    #     print("Filtered entries count after ipo_name:", entries.count())
     # --- filter by ipo_name string ---
     if ipo_name:
         ipo_name = unquote(ipo_name)
@@ -14712,18 +17442,16 @@ def accounting_view(request):
         if ipo_name == "JV":
             # User explicitly selected "JV"
             entries = entries.filter(jv=True)
-            # print("Filtered entries for JV only:", entries.count())
         else:
             entries = entries.filter(Q(ipo__IPOName__iexact=ipo_name) | Q(ipo_name__iexact=ipo_name))
-            # print("Filtered entries count after ipo_name:", entries.count())
 
 
     # --- filter by group_name string ---
     if group_name:
         group_name = unquote(group_name)
         entries = entries.filter(Q(group__GroupName__iexact=group_name) | Q(group_name__iexact=group_name))
-        # print("Filtered entries count after group_name:", entries.count())
     # The requested date range runs backwards: To Date <= From Date <= today.
+    tz = timezone.get_current_timezone()
     try:
         date_from_obj = datetime.strptime(date_from, "%Y-%m-%d").date() if date_from else None
         date_to_obj = datetime.strptime(date_to, "%Y-%m-%d").date() if date_to else None
@@ -14738,9 +17466,11 @@ def accounting_view(request):
         date_from_obj = date_to_obj = None
         entries = entries.none()
     if date_from_obj:
-        entries = entries.filter(date_time__date__lte=date_from_obj)
+        end_of_day = timezone.make_aware(datetime.combine(date_from_obj, datetime.min.time().replace(hour=23, minute=59, second=59, microsecond=999999)), tz)
+        entries = entries.filter(date_time__lte=end_of_day)
     if date_to_obj:
-        entries = entries.filter(date_time__date__gte=date_to_obj)
+        start_of_day = timezone.make_aware(datetime.combine(date_to_obj, datetime.min.time()), tz)
+        entries = entries.filter(date_time__gte=start_of_day)
      
     
     jv_filter = request.GET.get('jv')
@@ -14945,11 +17675,11 @@ def accounting_view(request):
         rows += f"""
         <tr style="{'opacity: 0.6; background-color: #ffe6e6;' if show_deleted else ''}">
             {f'<td class="no-export accounting-selection"><input type="checkbox" class="accounting-select form-check-input" value="{e.id}" aria-label="Select entry"></td>' if not show_deleted else ''}
-            <td class="filter-ipo" data-ipo="{ipo_display}">{ipo_display}</td>
-            <td class="filter-group" data-group="{group_name1}">{group_name1}</td>
+            <td class="filter-ipo" data-ipo="{escape(ipo_display)}">{escape(ipo_display)}</td>
+            <td class="filter-group" data-group="{escape(group_name1)}">{escape(group_name1)}</td>
             <td><span class="badge {'bg-success' if e.amount_type=='credit' else 'bg-danger'}">{e.amount_type.upper()}</span></td>
             <td>{e.amount}</td>
-            <td><textarea class="form-control form-control-sm" readonly>{e.remark or ''}</textarea></td>
+            <td><textarea class="form-control form-control-sm" readonly>{escape(e.remark or '')}</textarea></td>
             
             <td data-order="{timezone.localtime(e.date_time).strftime('%Y-%m-%d %H:%M:%S')}">
                 {timezone.localtime(e.date_time).strftime("%d-%m-%y %H:%M:%S")}
@@ -14996,7 +17726,7 @@ def accounting_view(request):
 
     return render(request, "accounting.html", {
         "entries": entries,
-        "html_table": format_html(html_table),
+        "html_table": mark_safe(html_table),
         "ipos": IPO_DropDown,
         "groups": Group_DropDown,
         "ipos1": ipos_master,
@@ -15186,7 +17916,7 @@ def accounting_logs_view(request):
         audit_log_html += "</tbody></table>"
 
     return render(request, "accounting_logs.html", {
-        "audit_log_html": format_html(audit_log_html),
+        "audit_log_html": mark_safe(audit_log_html),
     })
 
 
@@ -15199,14 +17929,24 @@ def get_accounting_entries(request):
         date_from = request.GET.get("date_from")
         date_to = request.GET.get("date_to")
 
-        entries = Accounting.objects.filter(user=request.user).order_by("-date_time")
+        # is_deleted=False: deleting an entry on the Accounting page only marks it (soft delete). This
+        # list had no such filter and sends no "deleted" flag, so a payment the broker had deleted was
+        # still returned as a normal entry. Every other ledger total in the app (dues, group wise,
+        # status) already leaves deleted entries out.
+        entries = Accounting.objects.filter(user=request.user, is_deleted=False).order_by("-date_time")
 
         if group_id:
             entries = entries.filter(group_id=group_id)
         if ipo_id:
             entries = entries.filter(ipo_id=ipo_id)
         if date_from and date_to:
-            entries = entries.filter(date_time__date__range=[date_from, date_to])
+            tz = timezone.get_current_timezone()
+            d_from = datetime.strptime(date_from, "%Y-%m-%d").date()
+            d_to = datetime.strptime(date_to, "%Y-%m-%d").date()
+            start_d, end_d = min(d_from, d_to), max(d_from, d_to)
+            start_dt = timezone.make_aware(datetime.combine(start_d, datetime.min.time()), tz)
+            end_dt = timezone.make_aware(datetime.combine(end_d, datetime.min.time().replace(hour=23, minute=59, second=59, microsecond=999999)), tz)
+            entries = entries.filter(date_time__gte=start_dt, date_time__lte=end_dt)
         
         # Include ipo_id and group_id for JS
         entries_data = [{
@@ -15266,8 +18006,7 @@ def delete_accounting_entries(request):
     
     return JsonResponse({'status': 'error', 'message': 'Invalid request method'}, status=405)
 
-from datetime import date
-from django.core.paginator import Paginator
+
 
 class DummyIPO:
     id = 0
@@ -15277,7 +18016,6 @@ class DummyIPO:
     def __str__(self):
         return self.IPOName
 
-from django.db.models import Sum, Count, F
 
 def get_ipo_status_data(products, IPO):
     OrdCat = ['Kostak','SubjectTo','CALL','PUT']
@@ -15291,6 +18029,7 @@ def get_ipo_status_data(products, IPO):
 
     aggregates = (
         products
+        .order_by()
         .values("OrderType", "OrderCategory", "InvestorType", "Method")
         .annotate(
             total_qty=Sum("Quantity"),
@@ -15395,6 +18134,8 @@ def get_ipo_status_data(products, IPO):
             net_count[f"{key_prefix}Count"] = net_c
             net_avg[f"{key_prefix}Avg"] = round(net_a, 2)
             net_amount[f"{key_prefix}Amount"] = round(net_amt, 2)
+
+    compute_status_category_totals(dict_count, dict_avg, dict_amount, net_count, net_avg, net_amount, IPO)
             
     matching_rows = [
         v for k, v in agg_lookup.items()
@@ -15504,6 +18245,11 @@ def get_ipo_status_data(products, IPO):
         'PremiumNetAmount': PremiumNetAmount,
     }
 
+# The Trades page had no decorator at all, so a visitor without a session reached
+# `request.user.groups.all()[0]` below as AnonymousUser and got an IndexError (HTTP 500).
+# allowed_users sends logged-out visitors to /login like every other page; both roles
+# stay allowed because the body below already serves Brokers and Customers differently.
+@allowed_users(allowed_roles=['Broker', 'Customer'])
 def trades_page(request):
     today = date.today()
     
@@ -15536,16 +18282,22 @@ def trades_page(request):
     
     if IPOFilter != 'All':
         todays_orders = todays_orders.filter(OrderIPOName_id=IPOFilter)
+
+    Group, available_categories, available_investor_types = get_dynamic_filter_options(
+        todays_orders, userid, Groupfilter, OrderCategoryFilter, InvestorTypeFilter
+    )
+
     if Groupfilter != 'All':
         todays_orders = todays_orders.filter(OrderGroup__GroupName=Groupfilter)
     if OrderCategoryFilter != 'All':
-        todays_orders = todays_orders.filter(OrderCategory=OrderCategoryFilter)
+        if OrderCategoryFilter == 'Subject To':
+            todays_orders = todays_orders.filter(Q(OrderCategory='Subject To') | Q(OrderCategory='SubjectTo'))
+        else:
+            todays_orders = todays_orders.filter(OrderCategory=OrderCategoryFilter)
     if InvestorTypeFilter != 'All':
-        todays_orders = todays_orders.filter(InvestorType=InvestorTypeFilter)
+        todays_orders = todays_orders.filter(InvestorType__iexact=InvestorTypeFilter)
         
     if SearchQuery:
-        from django.db.models import Q, CharField
-        from django.db.models.functions import Cast
         
         # Try to parse the UI-formatted date (e.g., "Apr. 08, 2024 | 06:07:10 PM") into a DB-friendly format ("2024-04-08")
         search_date = SearchQuery
@@ -15570,8 +18322,26 @@ def trades_page(request):
             Q(qty_str__icontains=SearchQuery) |
             Q(date_str__icontains=search_date)
         )
-    Group = GroupDetail.objects.filter(user=userid)
         
+    sort_mapping = {
+        1: 'OrderIPOName__IPOName',
+        2: 'OrderGroup__GroupName',
+        3: 'OrderType',
+        4: 'OrderCategory',
+        6: 'InvestorType',
+        7: 'Quantity',
+        8: 'Rate',
+        9: ('OrderDate', 'OrderTime'),
+        10: 'remark',
+    }
+    
+    todays_orders, sort_col, sort_dir = apply_global_sorting(
+        data=todays_orders,
+        request=request,
+        sort_mapping=sort_mapping,
+        default_sort=None
+    )
+            
     try:
         page_size = req_data.get('Order_page_size')
         if page_size != '' and page_size != None:
@@ -15584,9 +18354,9 @@ def trades_page(request):
     if page_size == 'All':
         paginator = Paginator(todays_orders, max(len(todays_orders), 1))
     else:
-        paginator = Paginator(todays_orders, int(page_size))
+        paginator = Paginator(todays_orders, _rows_per_page(page_size))
         
-    page_number = request.GET.get('page', '1')
+    page_number = request.POST.get('page') or request.GET.get('page', '1')
     try:
         page_obj = paginator.get_page(page_number)
     except:
@@ -15611,19 +18381,19 @@ def trades_page(request):
                 'Date':order_detail.OrderDate,
                 'Time':order_detail.OrderTime,
                 'Remark': format_remark(order_detail.remark) if order_detail.remark else "-",
+                'raw_remark': order_detail.remark,
                 'sr_no': start_index + i + 1
             }
             Data.append(entry_data)
         
-    import pandas as pd
     if Data:
         df = pd.DataFrame.from_records(Data)
     else:
-        df = pd.DataFrame(columns=['id', 'IPOName', 'OrderGroup', 'OrderType', 'OrderCategory', 'InvestorType', 'Quantity', 'Method', 'Rate', 'Date', 'Time', 'Remark', 'sr_no'])
+        df = pd.DataFrame(columns=['id', 'IPOName', 'OrderGroup', 'OrderType', 'OrderCategory', 'InvestorType', 'Quantity', 'Method', 'Rate', 'Date', 'Time', 'Remark', 'raw_remark', 'sr_no'])
 
     html_table = "<table class=\"table-bordered sortable\" >"
     html_table = "<thead><tr class='text-center text-nowrap'>"
-    html_table += "<th><input type='checkbox' id='select-all-orders' style='cursor:pointer;'> Sr No.</th>"
+    html_table += "<th><input type='checkbox' id='select-all-orders' style='cursor:pointer;' onclick='event.stopPropagation()'> Sr No.</th>"
     html_table += "<th>IPO Name</th>"
     html_table += "<th>Group Name</th>"
     html_table += "<th>Order Type</th>"
@@ -15649,8 +18419,8 @@ def trades_page(request):
     
         html_table += "<tr style='text-align: center;'>"
         html_table += f"<td><input type='checkbox' class='order-checkbox' value='{row.id}' style='cursor:pointer;'> {row.sr_no}</td>"
-        html_table += f"<td>{row.IPOName}</td>"
-        html_table += f"<td>{row.OrderGroup}</td>"
+        html_table += f"<td>{escape(row.IPOName)}</td>"
+        html_table += f"<td>{escape(row.OrderGroup)}</td>"
         html_table += f"<td >{row.OrderType}</td>"
         html_table += f"<td>{row.OrderCategory}</td>"
         
@@ -15663,16 +18433,20 @@ def trades_page(request):
         html_table += f"<td>{row.InvestorType}</td>"
         row_IPOid = row.IPOid if row.IPOid else 0
         if row.OrderCategory != 'Premium' and row.InvestorType != 'OPTIONS':
-            html_table += f"<td><a href='/{row_IPOid}/OrderDetail/{row.OrderType}/{row.OrderGroup}/{row.OrderCategory}/{row.InvestorType}/{datetime_obj.strftime('%Y%m%d')}/{datetime_obj.strftime('%H%M%S')}{row.id}' style='color:blue; text-decoration: underline; '> {row.Quantity} </a></td>"
+            html_table += f"<td><a href='/{row_IPOid}/OrderDetail/{row.OrderType}/{escape(row.OrderGroup)}/{row.OrderCategory}/{row.InvestorType}/{datetime_obj.strftime('%Y%m%d')}/{datetime_obj.strftime('%H%M%S')}{row.id}' style='color:blue; text-decoration: underline; '> {row.Quantity} </a></td>"
         else:
             html_table += f"<td>{row.Quantity}</td>"
         html_table += f"<td>{row.Rate}</td>"
         html_table += f"<td class='skip-export'>{formatted_datetime}</td>"
-        safe_remark = str(row.Remark).replace("'", "\\'").replace('"', '&quot;') if (row.Remark and str(row.Remark).lower() not in ("nan", "none")) else ""
-        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ str(row.Remark) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
+        safe_remark = escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ("nan", "none")) else ""
+        html_table += f"<td style='white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none;' tabindex='0' onclick=\"this.style.whiteSpace=this.style.whiteSpace==='normal'?'nowrap':'normal'\" onblur=\"this.style.whiteSpace='nowrap'\" title='{safe_remark}'>{ escape(str(row.Remark)) if (row.Remark and str(row.Remark).lower() not in ('nan','none')) else ''}</td>"
         
         row_IPOid = row.IPOid if row.IPOid else 0
-        data_attrs = f"data-order-id='{row.id}' data-ipo-id='{row_IPOid}' data-group='{row.OrderGroup}' data-ordertype='{row.OrderType}' data-category='{row.OrderCategory}' data-investortype='{row.InvestorType}' data-qty='{row.Quantity}' data-rate='{row.Rate}' data-date='{row.Date}' data-time='{row.Time}' data-method='{row.Method}'"
+        raw_remark_json = json.dumps(row.raw_remark) if row.raw_remark else ""
+        # Full HTML escaping (not only the single quote): the browser turns the entities back into the
+        # same JSON text when the page script reads the data-remark attribute.
+        escaped_raw_remark = escape(raw_remark_json)
+        data_attrs = f"data-order-id='{row.id}' data-ipo-id='{row_IPOid}' data-group='{escape(row.OrderGroup)}' data-ordertype='{row.OrderType}' data-category='{row.OrderCategory}' data-investortype='{row.InvestorType}' data-qty='{row.Quantity}' data-rate='{row.Rate}' data-date='{row.Date}' data-time='{row.Time}' data-method='{row.Method}' data-remark='{escaped_raw_remark}'"
         
         html_table += f"<td style='white-space: nowrap;'><button type='button' class='btn btn-outline-primary' style='width: 72px;' data-bs-toggle='modal' data-bs-target='#globalEditModal' {data_attrs} onclick='populateGlobalEditModal(this)'>Edit</button></td>"
         html_table += "</tr>\n"
@@ -15704,7 +18478,9 @@ def trades_page(request):
         'IPOid': 0,
         'IPOName': DummyIPO(),
         'all_ipos': all_ipos,
-        'Group': Group,
+        'Group': Group.order_by('GroupName'),
+        'available_categories': available_categories,
+        'available_investor_types': available_investor_types,
         'IPOFilter': IPOFilter,
         'Groupfilter': Groupfilter,
         'OrderCategoryFilter': OrderCategoryFilter,
@@ -15714,8 +18490,32 @@ def trades_page(request):
         'SearchQuery': SearchQuery,
         'Order_page_size': page_size,
         'ipo_status_list': ipo_status_list,
+        'sort_col': sort_col,
+        'sort_dir': sort_dir,
     }
     return render(request, 'trades.html', context)
+
+
+def _ledger_target_error(user, ipo_ids=(), group_ids=()):
+    """
+    None when every given IPO id and group id belongs to `user`; otherwise the message to show.
+
+    The older ledger forms (save_transaction, save_transaction_group, ipo_transaction, ipo_transaction1)
+    stored the ipo_id / group_id from the form without checking whose rows they are. A broker who sent
+    another broker's id got an entry in their own ledger that points at that broker's IPO / group, and
+    the ledger lists then showed the other broker's IPO and group NAMES. Blank ids are allowed (a JV
+    entry has no IPO); a filled id must be the user's own. Uses the same helpers as the newer views.
+    """
+    try:
+        for ipo_id in ipo_ids:
+            if ipo_id not in (None, ''):
+                _get_owned_ipo(user, ipo_id)
+        for group_id in group_ids:
+            if group_id not in (None, ''):
+                _get_owned_group(user, group_id)
+    except ValidationError as exc:
+        return exc.messages[0]
+    return None
 
 
 def ipo_transaction(request):
@@ -15738,6 +18538,12 @@ def ipo_transaction(request):
         remark_right = request.POST.get("remark_right") or ""
         date_time_right = request.POST.get("date_time_right")
         date_time_right = parse_datetime(date_time_right) if date_time_right else timezone.now()
+
+        # Only the broker's own IPOs and groups may be booked (see _ledger_target_error).
+        target_error = _ledger_target_error(user, (ipo_id_left, ipo_id_right), (group_id_left, group_id_right))
+        if target_error:
+            messages.error(request, target_error)
+            return redirect("accounting")
         
         # --- GET RELATED NAMES FOR DEFAULT REMARKS ---
         # left_group_name = Group.objects.filter(id=group_id_left).values_list("name", flat=True).first() or ""
@@ -15811,6 +18617,12 @@ def ipo_transaction1(request):
         remark_right = request.POST.get("remark_right") or ""
         date_time_right = request.POST.get("date_time_right")
         date_time_right = parse_datetime(date_time_right) if date_time_right else timezone.now()
+
+        # Only the broker's own IPOs and groups may be booked (see _ledger_target_error).
+        target_error = _ledger_target_error(user, (ipo_id_left, ipo_id_right), (group_id_left, group_id_right))
+        if target_error:
+            messages.error(request, target_error)
+            return redirect("GroupWiseDashboard")
         
         try:
             
@@ -15853,6 +18665,12 @@ def save_transaction(request):
         group_id = request.POST.get("group_id")
         amount_type = request.POST.get("amount_type")
         amount = request.POST.get("amount")
+        # Same rules as update_accounting(): a positive amount with at most 2 decimals.
+        try:
+            amount = _parse_transaction_amount(amount)
+        except ValidationError as exc:
+            messages.error(request, exc.messages[0])
+            return redirect("accounting")
         remark = request.POST.get("remark")or ""
         date_time = request.POST.get("date_time")
         date_time = parse_datetime(date_time) if date_time else timezone.now()
@@ -15860,6 +18678,12 @@ def save_transaction(request):
         jv_group_id = request.POST.get("jv_group_id")
         # jv_remark: $('#jv_remark').val(),
         jv_remark1 = request.POST.get("jv_remark")
+
+        # Only the broker's own IPO and groups may be booked (see _ledger_target_error).
+        target_error = _ledger_target_error(user, (ipo_id,), (group_id, jv_group_id))
+        if target_error:
+            messages.error(request, target_error)
+            return redirect("accounting")
         
                 
         # Get IPO and Group names
@@ -15916,6 +18740,12 @@ def save_transaction_group(request):
         group_id = request.POST.get("group_id")
         amount_type = request.POST.get("amount_type")
         amount = request.POST.get("amount")
+        # Same rules as update_accounting(): a positive amount with at most 2 decimals.
+        try:
+            amount = _parse_transaction_amount(amount)
+        except ValidationError as exc:
+            messages.error(request, exc.messages[0])
+            return redirect("GroupWiseDashboard")
         remark = request.POST.get("remark")or ""
         date_time = request.POST.get("date_time")
         date_time = parse_datetime(date_time) if date_time else timezone.now()
@@ -15923,6 +18753,12 @@ def save_transaction_group(request):
         jv_group_id = request.POST.get("jv_group_id")
         # jv_remark: $('#jv_remark').val(),
         jv_remark1 = request.POST.get("jv_remark")
+
+        # Only the broker's own IPO and groups may be booked (see _ledger_target_error).
+        target_error = _ledger_target_error(user, (ipo_id,), (group_id, jv_group_id))
+        if target_error:
+            messages.error(request, target_error)
+            return redirect("GroupWiseDashboard")
         
                 
         # Get IPO and Group names
@@ -16024,6 +18860,9 @@ def update_accounting(request):
                 )
         except ValidationError as exc:
             messages.error(request, exc.messages[0])
+            return_url = request.POST.get("return_url")
+            if return_url and return_url.startswith("/"):
+                return redirect(return_url)
             return redirect("accounting")
 
         # Save original values for JV finding and audit log
@@ -16129,13 +18968,15 @@ def update_accounting(request):
                         changes=sibling_changes
                     )
 
+        return_url = request.POST.get("return_url")
+        if return_url and return_url.startswith("/"):
+            return redirect(return_url)
         return redirect("accounting")
 
     return JsonResponse({"status": "error", "message": "Invalid request"})
 
 
 @login_required
-@csrf_exempt
 def soft_delete_accounting(request, entry_id):
     if request.method == "POST":
         entry = get_object_or_404(Accounting, id=entry_id, user=request.user)
@@ -16254,7 +19095,6 @@ def bulk_delete_accounting(request):
 
 
 @login_required
-@csrf_exempt
 def restore_accounting(request, entry_id):
     if request.method == "POST":
         entry = get_object_or_404(Accounting, id=entry_id, user=request.user)
@@ -16391,6 +19231,8 @@ def _validate_audit_reason(value):
 
 
 def _get_group_ipo_outstanding(user, group, ipo, exclude_entry_id=None):
+    if ipo.IPOPrice == ipo.PreOpenPrice:
+        return Decimal("0.00")
     order_total = Order.objects.filter(
         user=user,
         OrderGroup=group,
@@ -16500,24 +19342,19 @@ def add_transaction(request):
     if request.method == "POST":
         return _create_single_transaction(request, "accounting")
 
-    # if GET request → render form
-    from .models import IPO, Group
-    
-    ipos = IPO.objects.filter(user=request.user)
-    groups = Group.objects.filter(user=request.user)
-    return render(request, "accounting/Accounting.html", {"ipos": ipos, "groups": groups, "now":timezone.localtime()})
+    # A plain visit (GET) has nothing to save. It used to render "accounting/Accounting.html", a
+    # template that does not exist (the page is templates/accounting.html and needs the full context
+    # that accounting_view builds), so the URL answered HTTP 500. Send the visitor to the real page.
+    return redirect("accounting")
 
 @login_required
 def add_transaction_group(request):
     if request.method == "POST":
         return _create_single_transaction(request, "GroupWiseDashboard")
 
-    # if GET request → render form
-    from .models import IPO, Group
-    
-    ipos = IPO.objects.filter(user=request.user)
-    groups = Group.objects.filter(user=request.user)
-    return render(request, "GroupWiseDashboard.html", {"ipos": ipos, "groups": groups, "now":timezone.localtime()})
+    # Same as add_transaction: a GET rendered the dashboard template without the data its view
+    # (GroupWiseDashboard) prepares, which gave an empty / broken page. Go to the real dashboard.
+    return redirect("GroupWiseDashboard")
 
 @login_required
 def bulk_ipo_transactions(request):
@@ -16743,31 +19580,34 @@ def bulk_transfer_transactions(request):
                     raise ValidationError(f"Invalid {side} amount type.")
                 row_remark = allocation_remark(item, side)
 
-                order_total = Order.objects.filter(
-                    user=request.user,
-                    OrderGroup=selected_group,
-                    OrderIPOName=ipo,
-                ).aggregate(total=Sum("Amount"))["total"] or Decimal("0.00")
-                accounting_query = Accounting.objects.filter(
-                    user=request.user,
-                    group=selected_group,
-                    ipo=ipo,
-                    is_deleted=False,
-                )
-                if edit_batch_id:
-                    accounting_query = accounting_query.exclude(
-                        transfer_batch_id=edit_batch_id
+                if ipo.IPOPrice == ipo.PreOpenPrice:
+                    outstanding = Decimal("0.00")
+                else:
+                    order_total = Order.objects.filter(
+                        user=request.user,
+                        OrderGroup=selected_group,
+                        OrderIPOName=ipo,
+                    ).aggregate(total=Sum("Amount"))["total"] or Decimal("0.00")
+                    accounting_query = Accounting.objects.filter(
+                        user=request.user,
+                        group=selected_group,
+                        ipo=ipo,
+                        is_deleted=False,
                     )
-                accounting_total = accounting_query.aggregate(
-                    total=Sum(Case(
-                        When(amount_type="credit", then=F("amount")),
-                        When(amount_type="debit", then=-F("amount")),
-                        output_field=DecimalField(),
-                    ))
-                )["total"] or Decimal("0.00")
-                outstanding = (
-                    Decimal(str(order_total)) - Decimal(str(accounting_total))
-                ).quantize(MONEY_QUANTUM)
+                    if edit_batch_id:
+                        accounting_query = accounting_query.exclude(
+                            transfer_batch_id=edit_batch_id
+                        )
+                    accounting_total = accounting_query.aggregate(
+                        total=Sum(Case(
+                            When(amount_type="credit", then=F("amount")),
+                            When(amount_type="debit", then=-F("amount")),
+                            output_field=DecimalField(),
+                        ))
+                    )["total"] or Decimal("0.00")
+                    outstanding = (
+                        Decimal(str(order_total)) - Decimal(str(accounting_total))
+                    ).quantize(MONEY_QUANTUM)
                 outstanding_type = "debit" if outstanding < 0 else "credit"
                 if outstanding == Decimal("0.00"):
                     raise ValidationError(
@@ -17130,7 +19970,7 @@ def get_transfer_group_ipos(request, group_id):
         ipos = CurrentIpoName.objects.filter(
             user=request.user,
             id__in=ipo_ids,
-        ).order_by("id")
+        ).exclude(IPOPrice=F('PreOpenPrice')).order_by("id")
         order_totals = Order.objects.filter(
             user=request.user, OrderGroup=group, OrderIPOName_id__in=ipo_ids
         ).values("OrderIPOName_id").annotate(total=Sum("Amount"))
@@ -17170,7 +20010,36 @@ def get_transfer_group_ipos(request, group_id):
                 "due_amount": str(due),
             })
 
-        return JsonResponse({"status": "success", "data": ipo_data})
+        jv_membership = Accounting.objects.filter(
+            user=request.user,
+            group=group,
+            jv=True,
+            is_deleted=False,
+        )
+        if exclude_batch_id:
+            jv_membership = jv_membership.exclude(
+                transfer_batch_id=exclude_batch_id
+            )
+        jv_total = jv_membership.aggregate(
+            total=Coalesce(
+                Sum(
+                    Case(
+                        When(amount_type="credit", then=F("amount")),
+                        When(amount_type="debit", then=-F("amount")),
+                        output_field=DecimalField(),
+                    ),
+                    output_field=DecimalField(),
+                ),
+                Decimal("0.00"),
+            )
+        )["total"]
+        flipped_jv = -Decimal(str(jv_total or 0)).quantize(MONEY_QUANTUM)
+
+        return JsonResponse({
+            "status": "success",
+            "data": ipo_data,
+            "jv_amount": str(flipped_jv),
+        })
     except ValidationError as exc:
         return JsonResponse(
             {"status": "error", "message": exc.messages[0]}, status=400
@@ -17184,12 +20053,9 @@ def get_group_dues(request, group_id):
     Used by the Add Payment modal for bulk auto-allocation.
     """
     try:
-        from django.db.models import Sum, Case, When, F, DecimalField
-        from django.http import JsonResponse
-        from .models import GroupDetail, CurrentIpoName, Order, Accounting
         
         group = GroupDetail.objects.get(id=group_id, user=request.user)
-        ipos = CurrentIpoName.objects.filter(user=request.user).order_by("id")
+        ipos = CurrentIpoName.objects.filter(user=request.user).exclude(IPOPrice=F('PreOpenPrice')).order_by("id")
         
         # 1. Fetch Order Totals (How much was billed)
         order_totals = (
@@ -17215,7 +20081,22 @@ def get_group_dues(request, group_id):
         )
         accounting_dict = {row["ipo_id"]: float(row["total"] or 0) for row in accounting_totals}
         
-        # 3. Calculate Dues
+        # 3. Fetch JV Totals
+        jv_totals = (
+            Accounting.objects.filter(user=request.user, group=group, is_deleted=False, jv=True)
+            .aggregate(
+                total=Sum(
+                    Case(
+                        When(amount_type='credit', then=F('amount')),
+                        When(amount_type='debit', then=-F('amount')),
+                        output_field=DecimalField()
+                    )
+                )
+            )
+        )
+        jv_amount = float(jv_totals["total"] or 0)
+        
+        # 4. Calculate Dues
         due_data = []
         for ipo in ipos:
             billed = order_dict.get(ipo.id, 0.0)
@@ -17230,10 +20111,13 @@ def get_group_dues(request, group_id):
                     "due_amount": round(due, 2)
                 })
                     
-        return JsonResponse({"status": "success", "data": due_data})
-        
+        return JsonResponse({"status": "success", "data": due_data, "jv_amount": round(jv_amount, 2)})
+
+    except GroupDetail.DoesNotExist:
+        # A group id that does not exist or belongs to another broker is not a server fault. Without this
+        # branch the generic handler below answered 500 and echoed the ORM's error text to the caller.
+        return JsonResponse({"status": "error", "message": "Group not found."}, status=404)
     except Exception as e:
-        import traceback
         traceback.print_exc()
         return JsonResponse({"status": "error", "message": str(e)}, status=500)
 
@@ -17382,7 +20266,6 @@ def GroupBillShare(request, IPOid):
         messages.error(request, 'Invalid request method for sharing bill.')
         return redirect('Status', IPOid=IPOid)
 
-@csrf_exempt
 @allowed_users(allowed_roles=['Broker'])
 @require_POST
 def Share_AppDetails(request):
@@ -17482,7 +20365,6 @@ def Share_AppDetails(request):
         #         # messages.success(request, f'Bill for {group} shared successfully from {user_email} to {", ".join(recipient_list)}!')
                 
         #     except Exception as e:
-        #         traceback.print_exc()
         #         messages.error(request, f'Failed to share Group Details: {e}')
         
         # if group_name_list:        
@@ -17507,12 +20389,30 @@ def generate_shared_link(request):
         expiry_str = request.POST.get('expiry_at')
         
         # 1. Convert string to aware datetime
-        expiry_dt = make_aware(datetime.strptime(expiry_str, '%Y-%m-%dT%H:%M'))
-        
+        # expiry_at comes from the request. A missing value made strptime raise TypeError and any text
+        # that is not YYYY-MM-DDTHH:MM (the <input type="datetime-local"> format) raised ValueError;
+        # both were unhandled (HTTP 500). Answer a clear message instead.
+        try:
+            expiry_dt = make_aware(datetime.strptime(expiry_str or '', '%Y-%m-%dT%H:%M'))
+        except ValueError:
+            return JsonResponse({'status': 'fail', 'message': 'Choose a valid expiry date and time.'}, status=400)
+
+        # The IPO id was stored as given, so a broker could create a link that points at ANOTHER
+        # broker's IPO (and a non-numeric id crashed the insert). A link may only be made for an IPO
+        # that belongs to the logged-in broker.
+        if not str(ipo_id or '').isdigit() or not CurrentIpoName.objects.filter(id=ipo_id, user=request.user).exists():
+            return JsonResponse({'status': 'fail', 'message': 'IPO not found'}, status=404)
+
         # 2. Get the actual GroupDetail instance (use .first() to get the object, not a list)
         group_instance = GroupDetail.objects.filter(user=request.user, GroupName=group_name).first()
-        
-        if not group_instance and group_name != "All":
+
+        # A link always belongs to exactly one group (SharedLink.group is a required column). The old
+        # check let group_name == "All" through with no group, and the insert below then failed with an
+        # IntegrityError (HTTP 500). Links for every group are made by /bulk-generate-links/ instead.
+        if not group_instance:
+            if group_name == "All":
+                return JsonResponse({'status': 'fail',
+                                     'message': 'Choose one group. Use Bulk Generate to create links for all groups.'}, status=400)
             return JsonResponse({'status': 'fail', 'message': 'Group not found'})
 
         # 3. Create the link record
@@ -17727,7 +20627,7 @@ def order_detail_view(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None, 
             page_number = request.GET.get('page')
             page_obj = paginator.get_page(page_number)
         else:
-            paginator = Paginator(entry, page_size)
+            paginator = Paginator(entry, _rows_per_page(page_size))
             page_number = request.GET.get('page')
             page_obj = paginator.get_page(page_number)
         start_index = (page_obj.number - 1) * page_obj.paginator.per_page
@@ -17798,7 +20698,7 @@ def order_detail_view(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None, 
     if IPOName.IPOType == "MAINBOARD":
         html_table += "<th>Investor Type</th>"
     html_table += "<th>Rate</th>"
-    html_table += "<th data-sort='input'>PAN No<span style='color: red;'>*</span></th>"
+    html_table += "<th data-sort='input' style='width:120px;'>PAN No<span style='color: red;'>*</span></th>"
     html_table += "<th data-sort='input'>Client Name</th>"
     html_table += "<th data-sort='input'>Alloted Qty</th>"
     html_table += "<th data-sort='input'>Demat No</th>"
@@ -17822,12 +20722,12 @@ def order_detail_view(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None, 
             if IPOName.IPOType == 'MAINBOARD':
                 html_table += f"<td ondblclick=\"sendPostRequest('{IPOid}','All','All','{row.InvestorType}','{Ordtyp}')\" title=\"Double-click to filter by this Group\">{row.InvestorType}</td>"
             html_table += f"<td>{row.Rate}</td>"
-            html_table += f"<td style='width:185px;'><input class='auto' type='text' style='text-transform: uppercase;  width:165px;' maxlength='10' minlength='10' name='PAN_{row.id}_{row.Rate}_{row.Client_id}_{row.Alloted_qty}_{row.Demate_number}_{row.Application_Number}_{row.client_Name}' id='PAN_{ row.id }' onclick='functiontest({row.id})' value='{row.PANNo}' onfocus='hideTooltip({ row.id })' onblur='checkPAN({ row.id })'><div id='tooltip_{ row.id }' class='Shadow1' style='display:none;'>Invalid PAN number</div></td>"
-            html_table += f"<td style='width:185px;'><input class='auto1' type='text' style='width:165px;' name='clientname_{row.id}' value='{row.Name}' id='clientname_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")' ><div id='clientname_tooltip_{row.id}' class='Shadow1' style='display:none; color:red; font-size:12px;'>Only letters, numbers, and . - & / @ _ are allowed</div></td>"
+            html_table += f"<td style='width:120px;'><input class='auto' type='text' style='text-transform: uppercase; width:110px; text-align:center;' maxlength='10' minlength='10' name='PAN_{row.id}_{row.Rate}_{row.Client_id}_{row.Alloted_qty}_{row.Demate_number}_{row.Application_Number}_{row.client_Name}' id='PAN_{ row.id }' value='{row.PANNo}' onfocus='hideTooltip({ row.id })' onblur='checkPAN({ row.id })'><div id='tooltip_{ row.id }' class='Shadow1' style='display:none;'>Invalid PAN number</div></td>"
+            html_table += f"<td style='width:185px;'><input class='auto1' type='text' style='width:165px;' name='clientname_{row.id}' value='{row.Name}' id='clientname_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"clientname_tooltip_{row.id}\")' ><div id='clientname_tooltip_{row.id}' class='Shadow1' style='display:none; color:red; font-size:12px;'>Only letters, numbers, and . - & / @ _ are allowed</div></td>"
             if row.AllotedQty != '':
-                html_table += f"<td style='width:90px;'><input type='text' onkeypress='return event.charCode >= 48 && event.charCode <= 57 || event.charCode == 46' style='width: 55px;' name='allotedqty_{row.id}' value='{int(row.AllotedQty) if row.AllotedQty.is_integer() else row.AllotedQty}'></td>"
+                html_table += f"<td style='width:90px;'><input type='text' onkeypress='return event.charCode >= 48 && event.charCode <= 57 || event.charCode == 46' style='width: 55px; text-align: center;' name='allotedqty_{row.id}' value='{int(row.AllotedQty) if row.AllotedQty.is_integer() else row.AllotedQty}'></td>"
             else:
-                html_table += f"<td style='width:90px;'><input type='text' onkeypress='return event.charCode >= 48 && event.charCode <= 57 || event.charCode == 46' style='width: 55px;' name='allotedqty_{row.id}' value=''></td>"
+                html_table += f"<td style='width:90px;'><input type='text' onkeypress='return event.charCode >= 48 && event.charCode <= 57 || event.charCode == 46' style='width: 55px; text-align: center;' name='allotedqty_{row.id}' value=''></td>"
             html_table += f"<td style='width:185px;'><input type='text' style='width:165px;' name='DematNo_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")'  value='{row.DematNumber}'></td>"
             html_table += f"<td style='width:185px;'><input type='text' style='width:165px;' name='Application_{row.id}' oninput='sanitizeInput(this)' onblur='checkValidChars(this, \"tooltip_app_{row.id}\")' value='{row.ApplicationNumber}'></td>"
             html_table += f"<td>{formatted_datetime}</td>"
@@ -17846,12 +20746,28 @@ def order_detail_view(request, IPOid, Ordtyp, GrpName=None, OrderCategory=None, 
         is_customer = False
         is_premium_user = False
     
-    # Group = 
-
-    if(Ordtyp == 'BUY'):
-        return render(request, 'OrderDetail.html', {'is_customer': is_customer, 'is_premium_user': str(is_premium_user),'html_table': html_table, 'Groupfilter': Groupfilter, 'IPOTypefilter': IPOTypefilter,'group_names_list':json.dumps(group_names_list),'Panding_Pan_GroupList':json.dumps(Panding_Pan_GroupList), 'InvestorTypeFilter':InvestorTypeFilter, 'IPOName': IPOName, 'Group': Group.order_by('GroupName'), 'IPOid': IPOid, 'AppTotal':AppTotal,'Appwithoutpan':Appwithoutpan,'OrderDate': Od_Date, 'OrderTime': Od_time, 'page_obj': page_obj,'page_size':page_size })
-    else:
-        return render(request, 'OrderDetail - Sell.html', {'is_customer': is_customer, 'is_premium_user': str(is_premium_user),'html_table': html_table, 'Groupfilter': Groupfilter, 'IPOTypefilter': IPOTypefilter, 'InvestorTypeFilter':InvestorTypeFilter,'group_names_list':json.dumps(group_names_list),'Panding_Pan_GroupList':json.dumps(Panding_Pan_GroupList), 'IPOName': IPOName, 'Group': Group.order_by('GroupName'), 'IPOid': IPOid, 'AppTotal':AppTotal,'Appwithoutpan':Appwithoutpan,'OrderDate': Od_Date, 'OrderTime': Od_time , 'page_obj': page_obj,'page_size':page_size})
+    context = {
+        'Ordtyp': Ordtyp,
+        'is_customer': is_customer, 
+        'is_premium_user': str(is_premium_user),
+        'html_table': html_table, 
+        'Groupfilter': Groupfilter, 
+        'IPOTypefilter': IPOTypefilter, 
+        'InvestorTypeFilter': InvestorTypeFilter,
+        'group_names_list': json.dumps(group_names_list),
+        'Panding_Pan_GroupList': json.dumps(Panding_Pan_GroupList), 
+        'IPOName': IPOName, 
+        'Group': Group.order_by('GroupName'), 
+        'IPOid': IPOid, 
+        'AppTotal': AppTotal,
+        'Appwithoutpan': Appwithoutpan,
+        'OrderDate': Od_Date, 
+        'OrderTime': Od_time, 
+        'page_obj': page_obj,
+        'page_size': page_size,
+        'pan_lookalikes': HOMOGLYPH_MAP,
+    }
+    return render(request, 'OrderDetailsUnified.html', context)
     
 
 
@@ -17879,6 +20795,9 @@ def resolve_shared_link(request, link_id,order_type=None):
     
     request.session[f'access_auth_ipo'] = link.ipo.id
     request.session[f'access'] = str(link_id)
+    # Which link gave access to THIS IPO. `access` above is overwritten by the next link the guest opens;
+    # the per-IPO key lets the save / clear views find the right link (and so the right group) again.
+    request.session[f'access_link_{link.ipo.id}'] = str(link_id)
     request.session['group_name'] = link.group.GroupName  # This is what {{ request.session.group_name }} reads
     # 2. Add a flag to tell the template to hide buttons
     request.session['is_guest_view'] = True
@@ -18171,8 +21090,9 @@ def update_all_expiries(request, IPOid):
 @require_POST
 def send_all_link_mails(request, IPOid):
     if request.method == 'POST':
+        action_type = request.POST.get('action_type', 'mail')
         # Check sender's configuration
-        if not request.user.email or not request.user.AppPassword:
+        if action_type == 'mail' and (not request.user.email or not request.user.AppPassword):
             return JsonResponse({'status': 'error', 'message': 'Please configure your Email and App Password in your profile first.'})
 
         selected_links_json = request.POST.get('selected_links', '[]')
@@ -18198,14 +21118,21 @@ def send_all_link_mails(request, IPOid):
 
         for link in links:
             group_obj = link.group
-            if not group_obj.Email:
-                failed_groups.append(f"{group_obj.GroupName} (No Email Entered)")
-                continue
+            if action_type == 'whatsapp':
+                if not group_obj.MobileNo:
+                    failed_groups.append(f"{group_obj.GroupName} (No Mobile Entered)")
+                    continue
+            else:
+                if not group_obj.Email:
+                    failed_groups.append(f"{group_obj.GroupName} (No Email Entered)")
+                    continue
 
             try:
                 # Prepare async tasks
                 expiry_date = link.expiry_at
-                coro = create_ipo_link(request, request.user, IPOid, group_obj, expiry_date, send_email=True, link_genrate=False)
+                is_mail = (action_type == 'mail')
+                is_whatsapp = (action_type == 'whatsapp')
+                coro = create_ipo_link(request, request.user, IPOid, group_obj, expiry_date, send_email=is_mail, send_whatsapp=is_whatsapp, link_genrate=False)
                 tasks.append(coro)
                 # Count as queued for success since SMTP is offloaded asynchronously
                 successful_links.append(str(link.id))
@@ -18233,7 +21160,7 @@ def send_all_link_mails(request, IPOid):
         })
 
 # Helper Function: Reusable Link Logic
-async def create_ipo_link(request,user, ipo_id, group_obj, expiry_str, send_email=False,link_genrate=False):
+async def create_ipo_link(request,user, ipo_id, group_obj, expiry_str, send_email=False, send_whatsapp=False, link_genrate=False):
     # Create the link
     if link_genrate:
         expiry_date = parse_datetime(expiry_str) if expiry_str else (timezone.now() + timezone.timedelta(days=1))
@@ -18289,6 +21216,17 @@ async def create_ipo_link(request,user, ipo_id, group_obj, expiry_str, send_emai
             await sync_to_async(link.save)()
         except Exception as e:
             print(f"Mail Error: {e}")
+
+    if send_whatsapp and group_obj.MobileNo:
+        try:
+            from whatsapp.client import send_template_message
+            await sync_to_async(send_template_message)(
+                phone_number=group_obj.MobileNo,
+                template_name="ipo_missing_details",
+                body_texts=[group_obj.GroupName, full_url]
+            )
+        except Exception as e:
+            print(f"WhatsApp Error: {e}")
             
     return link
 
@@ -18297,6 +21235,11 @@ async def create_ipo_link(request,user, ipo_id, group_obj, expiry_str, send_emai
 @require_POST
 def bulk_generate_links(request, IPOid):
     if request.method == "POST":
+        # Same rule as generate_shared_link: links may only be created for the broker's own IPO.
+        # The IPO id from the URL was used unchecked, so with explicit group ids a broker could create
+        # links that point at another broker's IPO.
+        if not str(IPOid).isdigit() or not CurrentIpoName.objects.filter(id=IPOid, user=request.user).exists():
+            return JsonResponse({'status': 'error', 'message': 'IPO not found.'}, status=404)
         try:
             expiry_date = request.POST.get('expiry_date')
             action_type = request.POST.get('action_type') # 'generate' or 'generate_send'
@@ -18324,6 +21267,7 @@ def bulk_generate_links(request, IPOid):
             
             for group in groups:
                 should_mail = (action_type == 'generate_send')
+                should_whatsapp = (action_type == 'generate_whatsapp')
                 # Run creation synchronously for each group to avoid complex async issues in setup
                 async_to_sync(create_ipo_link)(
                     request, 
@@ -18332,6 +21276,7 @@ def bulk_generate_links(request, IPOid):
                     group, 
                     expiry_date, 
                     send_email=should_mail,
+                    send_whatsapp=should_whatsapp,
                     link_genrate=True
                 )
             
@@ -18378,175 +21323,94 @@ def update_link_status(request):
     return JsonResponse({'status': 'error', 'message': 'Invalid request method'}, status=405)
 
 
-def GlobalUpdateOrder(request, OrderId):
-    page_number = request.GET.get('page')
-    userid = request.user
-    uid = request.user
-    # Grpf and OrCtf are not used in GlobalUpdateOrder
-    entry = GroupDetail.objects.filter(user=userid)
-    order = Order.objects.get( user=userid, id = OrderId)
-    new_ipo_id = request.POST.get('new_ipo_id')
-    IPOid = new_ipo_id
-    IPOName = CurrentIpoName.objects.get(id=IPOid, user=userid)
-    if request.method == "POST":
-        Group = request.POST.get('Group', '')
-        gid = GroupDetail.objects.get(GroupName=Group, user=userid).id
-        OrderType = request.POST.get('OrderType', '')
-        Qty = request.POST.get('Qty', '')
-        if IPOName.IPOType != 'SME':
-            InvestorType = request.POST.get('InvestorType', '')
-        else:
-            InvestorType ='RETAIL'
-        OrderCategory = request.POST.get('OrderCategory', '')
-        if OrderCategory == "Subject To":
-            Rate = request.POST.get('Sub_Rate', '') 
-            RateOrPremium = request.POST.get('subjectToIsPremium','')
-        else:
-            Rate = request.POST.get('Rate', '')
-        
-        if  InvestorType == 'OPTIONS':
-            Strike_price = request.POST.get('optionStrikePrice','')
-            
-        DateTime = request.POST.get('datetime', '')
-        OrderDate = DateTime[0:10]
-        OrderTime = DateTime[11:19]
-        var = 1
-        
-        
-        # Extract remark data
-        remark_tags_str = request.POST.get('remark_tags', '').strip()
-        remark_text = request.POST.get('remark_text', '').strip()
-        
-        remark_json = {}
-        if remark_tags_str:
-            try:
-                import json
-                remark_tags = json.loads(remark_tags_str)
-                if remark_tags:
-                    remark_json['tags'] = remark_tags
-            except:
-                pass
-        if remark_text:
-            remark_json['text'] = remark_text
-        
-        remark_final = remark_json if remark_json else None
-
+def _normalized_remark(remark):
+    """Order.remark as a comparable value: None for no remark, else {'tags': [...], 'text': '...'}."""
+    if isinstance(remark, str):
         try:
-            if OrderCategory == 'Subject To':
-                Order.objects.get(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=InvestorType, Rate=Rate,
-                        OrderCategory=OrderCategory, OrderType=OrderType, Quantity=Qty, OrderDate=OrderDate, OrderTime=OrderTime,Method=RateOrPremium, remark=remark_final)
-            elif InvestorType == 'OPTIONS' :
-                Order.objects.get(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=InvestorType, Rate=Rate,
-                        OrderCategory=OrderCategory, OrderType=OrderType, Quantity=Qty, OrderDate=OrderDate, OrderTime=OrderTime,Method=Strike_price, remark=remark_final)
-            else:
-                Order.objects.get(user=uid, OrderGroup_id=gid, OrderIPOName=IPOName, InvestorType=InvestorType, Rate=Rate,
-                        OrderCategory=OrderCategory, OrderType=OrderType, Quantity=Qty, OrderDate=OrderDate, OrderTime=OrderTime, remark=remark_final)
-        except:
-            var = 0
-            entry = Order.objects.get(user=request.user, id=OrderId)
-            orderdetailfilter = OrderDetail.objects.filter(user=request.user, Order_id=OrderId, OrderDetailPANNo = None)
-            orderdetail = orderdetailfilter.count()
-            entry.OrderGroup_id = gid
-            entry.OrderIPOName = IPOName
-            entry.InvestorType = InvestorType
-            entry.OrderCategory = OrderCategory
-            if OrderCategory == 'Subject To':
-                if RateOrPremium != None and RateOrPremium != '' and RateOrPremium == 'on':
-                    entry.Method = 'Premium'
-                else:
-                    entry.Method = None
-                    
-            if InvestorType == 'OPTIONS':
-                entry.Method = Strike_price
-            
-            entry.OrderType = OrderType
-            entry.Rate = Rate
-            entry.OrderTime = OrderTime
-            entry.OrderDate = OrderDate
-            entry.Telly = False
-            entry.remark = remark_final
-            
-            if order.Quantity == float(Qty):
-                entry.Rate = Rate
-                entry.Quantity = order.Quantity
-                try:
-                    entry.save()
-                except:
-                    var = 3
-            elif order.Quantity < float(Qty):
-                user = request.user
-                O_limit  = CustomUser.objects.get( username = user)
-                if O_limit.Order_limit is not None :
-                    n = int(float(Qty)-order.Quantity)
-                    BUY_Count = OrderDetail.objects.filter(user=user,Order__OrderIPOName_id= IPOid).count()
-                    Sum_Qty = int(BUY_Count) + int(n)
-                    Limit  = int(O_limit.Order_limit)
-                    if Sum_Qty >= Limit + 1:
-                        messages.error(request, f"You have reached the limit of {Limit} OrderDetail.")
-                        return redirect(f"/trades?page={page_number}")    
+            remark = json.loads(remark)
+        except (TypeError, ValueError):
+            remark = {'text': remark}
+    if not remark or not isinstance(remark, dict):
+        return None
+    tags = list(remark.get('tags') or [])
+    text = (remark.get('text') or '').strip()
+    if not tags and not text:
+        return None
+    return {'tags': tags, 'text': text}
 
-                entry.Quantity = Qty
-                try:
-                    entry.save()
-                except:
-                    var = 3
 
-                if OrderCategory != 'Premium' and InvestorType != 'OPTIONS':
-                    n = int(float(Qty)-order.Quantity)
-                    for i in range(0, n):
-                        orderdetail1 = OrderDetail(user=uid, Order_id = entry.id)
-                        orderdetail1.save()
-            else:
-                if OrderCategory != 'Premium':
-                    j = 0
-                    k = (order.Quantity-float(Qty))
+def _future_time_error(date_time_text, current_order=None):
+    """Message when an order's date and time is later than now, else None.
+    The browser limit on the BUY / SELL pages is skipped by their fetch() buttons, so the server has to check.
+    An edit that leaves the order's own saved time alone is allowed (older orders may already be dated ahead)."""
+    text = (date_time_text or '').strip().replace('T', ' ')
+    parsed = None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            parsed = datetime.strptime(text, fmt)
+            break
+        except ValueError:
+            continue
+    if parsed is None:
+        return None
+    if current_order is not None and str(current_order.OrderDate) == text[:10] \
+            and str(current_order.OrderTime)[:8] == (text[11:19] if len(text) > 16 else text[11:16] + ':00'):
+        return None
+    latest = timezone.localtime().replace(tzinfo=None)
+    if parsed > latest + timedelta(minutes=2):
+        return "A future date and time is not allowed. Latest allowed: " + latest.strftime("%d/%m/%Y %H:%M:%S") + "."
+    return None
 
-                    if k <= orderdetail:
-                        for i in orderdetailfilter:       
-                            if j < k:
-                                i.delete()
-                                j+=1
-                        entry.Quantity = Qty
-                        try:
-                            entry.save()
-                        except:
-                            var = 3
 
-                    else:
-                        var = 2
-                        if InvestorType == 'OPTIONS':
-                            entry.Quantity = float(Qty)
-                            var = None
-                        else:
-                            entry.Quantity = order.Quantity
-                        try:
-                            entry.save()
-                        except:
-                            var = 3
-                else:
-                    entry.Quantity = Qty
-                    try:
-                        entry.save()
-                    except:
-                        var=3
+def _order_edit_is_unchanged(order, group_id, ipo_id, investor, category, order_type, rate, qty,
+                             order_date, order_time, method, remark):
+    """True when the edit form sends back exactly what `order` already holds."""
+    try:
+        same_numbers = float(rate) == float(order.Rate) and float(qty) == float(order.Quantity)
+    except (TypeError, ValueError):
+        return False
+    new_time = str(order_time)
+    if len(new_time) == 5:                 # "HH:MM" from a datetime-local input without seconds
+        new_time += ":00"
+    return (same_numbers
+            and order.OrderGroup_id == group_id
+            and order.OrderIPOName_id == ipo_id
+            and (order.InvestorType or '') == (investor or '')
+            and (order.OrderCategory or '') == (category or '')
+            and (order.OrderType or '') == (order_type or '')
+            and str(order.OrderDate) == str(order_date)
+            and str(order.OrderTime)[:8] == new_time[:8]
+            and (order.Method or None) == (method or None)
+            and _normalized_remark(order.remark) == _normalized_remark(remark))
 
-            calculate(IPOid, request.user,entry.id)
 
-        if var == 1:
-            messages.error(
-            request, 'Order values are same')
-        elif var == 2:
-            messages.success(request, 'Order Modified') 
-            
-            messages.error(request, 'Error : Only Blank PAN entry in OrderDetail can be deleted')
-            error_message = f"No. of Blank PAN Entry: {orderdetail}"
-            messages.error(request, error_message)
-        elif var == 3:
-            messages.error(
-            request, 'Order Not Modified')
-        else:        
-            messages.success(
-            request, 'Order Modified successfully')
-        
-    return redirect(f"/trades?page={page_number}")    
+def GlobalUpdateOrder(request, OrderId):
+    """Trades page edit pop-up: the same edit as the Orders page (edit_order), plus the order's IPO."""
+    page_number = request.GET.get('page')
+    order = Order.objects.get(user=request.user, id=OrderId)
+    if request.method == "POST":
+        try:
+            ipo = CurrentIpoName.objects.get(id=request.POST.get('new_ipo_id'), user=request.user)
+        except (CurrentIpoName.DoesNotExist, ValueError, TypeError):
+            messages.error(request, "The selected IPO does not exist.")
+        else:
+            edit_order(request, order, ipo)
+
+    return_url = request.POST.get('return_url') or request.GET.get('return_url')
+    if not return_url:
+        referer = request.META.get('HTTP_REFERER')
+        if referer and '/trades' in referer:
+            return_url = referer
+    if not return_url:
+        return_url = f"/trades?page={page_number}" if page_number else "/trades"
+
+    return redirect(return_url)
+
+
+def privacy_policy(request):
+    """
+    Publicly accessible Privacy Policy and Data Deletion page for Meta App Review.
+    Does NOT require authentication or login redirect.
+    """
+    return render(request, 'privacy_policy.html')
 

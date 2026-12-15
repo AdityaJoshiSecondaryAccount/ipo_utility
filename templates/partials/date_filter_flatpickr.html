@@ -1,0 +1,285 @@
+{% comment %}
+Reusable date range filter: ONE visible Flatpickr range field, shown as "05/11/2026 to 29/11/2026".
+Two hidden inputs carry the dates to the server, so the views and URLs still see two separate dates.
+Parameters:
+  - from_id / from_name / from_value: hidden input of the first date (default id and name: 'date_from')
+  - to_id / to_name / to_value: hidden input of the second date (default id and name: 'date_to')
+  - label: Label of the field (default: 'Date Range')
+  - col_class: CSS column class of the container (default: 'col-md-12 drop-f')
+  - input_class: Additional class for the field
+  - form_id: Form to submit when the range changes (default: 'filterForm')
+  - auto_submit: Boolean, whether to submit the form when the range changes (default: True)
+  - newest_first: Boolean, True when the "from" input holds the NEWER date (default: False)
+  - max_date: Latest date that can be chosen, e.g. 'today' (default: no limit)
+  - include_script: Boolean, whether to emit the JS initialization (default: True)
+The visible field's id is '<from_id>_range'.
+{% endcomment %}
+
+<style>
+    .flatpickr-date {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='%23495057' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 0a.5.5 0 0 1 .5.5V1h8V.5a.5.5 0 0 1 1 0V1h1a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2h1V.5a.5.5 0 0 1 .5-.5zM1 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4H1z'/%3E%3C/svg%3E") !important;
+        background-repeat: no-repeat !important;
+        background-position: right 10px center !important;
+        background-size: 14px 14px !important;
+        padding-right: 28px !important;
+    }
+</style>
+
+{% with fid=from_id|default:'date_from' tid=to_id|default:'date_to' %}
+<div class="{{ col_class|default:'col-md-12 drop-f' }}">
+    <label class="form-label" for="{{ fid }}_range">{{ label|default:'Date Range' }}</label>
+    <input type="text"
+           id="{{ fid }}_range"
+           class="form-control flatpickr-date {{ input_class }}"
+           placeholder="DD/MM/YYYY to DD/MM/YYYY"
+           autocomplete="off">
+    <input type="hidden" id="{{ fid }}" name="{{ from_name|default:'date_from' }}" value="{{ from_value|default:'' }}">
+    <input type="hidden" id="{{ tid }}" name="{{ to_name|default:'date_to' }}" value="{{ to_value|default:'' }}">
+</div>
+
+{% if include_script|default:True %}
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        if (typeof flatpickr === 'undefined') return;
+
+        var field = document.getElementById("{{ fid }}_range");
+        var fromInput = document.getElementById("{{ fid }}");
+        var toInput = document.getElementById("{{ tid }}");
+        var formId = "{{ form_id|default:'filterForm' }}";
+        var shouldAutoSubmit = {% if auto_submit == False %}false{% else %}true{% endif %};
+        var newestFirst = {% if newest_first %}true{% else %}false{% endif %};
+        var maxDate = "{{ max_date|default:'' }}";
+        var SEPARATOR = ' to ';
+        var SHOWN_FORMAT = 'd/m/Y';
+        var FULL_DATE_LENGTH = 10;
+        var DATE_DIGITS = 8;
+
+        function buildDate(y, m, d) {
+            var date = new Date(y, m - 1, d);
+            var valid = date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+            return valid ? date : null;
+        }
+
+        // Accepts YYYY-MM-DD, DD/MM/YYYY (also with - or .) and DDMMYYYY; anything else gives null.
+        function parseOneDate(text) {
+            var str = String(text || '').trim();
+            var ymd = str.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})$/);
+            if (ymd) return buildDate(+ymd[1], +ymd[2], +ymd[3]);
+            var dmy = str.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/) || str.match(/^(\d{2})(\d{2})(\d{4})$/);
+            if (dmy) return buildDate(+dmy[3], +dmy[2], +dmy[1]);
+            return null;
+        }
+
+        function byDate(a, b) {
+            return a - b;
+        }
+
+        function iso(date) {
+            return flatpickr.formatDate(date, 'Y-m-d');
+        }
+
+        function shown(date) {
+            return flatpickr.formatDate(date, SHOWN_FORMAT);
+        }
+
+        // [older, newer] from what was typed, or null when it can't be used.
+        function parseRange(text, instance) {
+            var parts = text.replace(/\s*to\s*$/i, '').split(/\s+to\s+/i);
+            if (parts.length > 2) return null;
+            var dates = parts.map(parseOneDate);
+            var limit = instance.config.maxDate;
+            for (var i = 0; i < dates.length; i++) {
+                if (!dates[i] || (limit && dates[i] > limit)) return null;
+            }
+            dates.sort(byDate);
+            return [dates[0], dates[dates.length - 1]];
+        }
+
+        function rangeKey(dates) {
+            return dates.length ? iso(dates[0]) + '|' + iso(dates[dates.length - 1]) : '|';
+        }
+
+        var startDates = [parseOneDate(fromInput.value), parseOneDate(toInput.value)].filter(Boolean).sort(byDate);
+        var appliedKey;
+
+        // Only a range the user changed reaches the hidden inputs, so values like StartDate=All survive.
+        function applyRange(instance) {
+            var dates = instance.selectedDates;
+            var key = rangeKey(dates);
+            if (key === appliedKey) return;
+            appliedKey = key;
+            var older = dates.length ? iso(dates[0]) : '';
+            var newer = dates.length ? iso(dates[dates.length - 1]) : '';
+            fromInput.value = newestFirst ? newer : older;
+            toInput.value = newestFirst ? older : newer;
+            if (shouldAutoSubmit) {
+                var form = document.getElementById(formId);
+                if (form) form.submit();
+            }
+        }
+
+        // Runs before Flatpickr reads the field: it would turn unreadable text into an empty range.
+        function normalizeField(instance) {
+            var text = field.value.trim();
+            if (!text) {
+                field.value = '';
+                return;
+            }
+            var dates = parseRange(text, instance);
+            field.value = (dates || instance.selectedDates).map(shown).join(SEPARATOR);
+        }
+
+        function maskDate(digits) {
+            var masked = digits.slice(0, 2);
+            if (digits.length >= 2) masked += '/' + digits.slice(2, 4);
+            if (digits.length >= 4) masked += '/' + digits.slice(4, 8);
+            return masked;
+        }
+
+        // Position right after the given number of digits, past a slash that follows them.
+        function positionAfterDigits(text, count) {
+            var position = 0;
+            for (var seen = 0; seen < count && position < text.length; position++) {
+                if (/\d/.test(text[position])) seen++;
+            }
+            return text[position] === '/' ? position + 1 : position;
+        }
+
+        // Adds the slashes to the date being typed, wherever the cursor is; a finished first date gets " to ".
+        function formatTypedDate() {
+            var value = field.value;
+            var caret = field.selectionStart;
+            var sepStart = value.indexOf(SEPARATOR);
+            var hasSeparator = sepStart !== -1;
+            var sepEnd = sepStart + SEPARATOR.length;
+            var inFirstDate = !hasSeparator || caret <= sepStart;
+            var offset = inFirstDate ? 0 : sepEnd;
+            var date = inFirstDate ? value.slice(0, hasSeparator ? sepStart : value.length) : value.slice(sepEnd);
+            var after = hasSeparator && inFirstDate ? value.slice(sepStart) : '';
+            var before = inFirstDate ? '' : value.slice(0, sepEnd);
+
+            // 5/11/2026 and 2026-11-05 are left as typed.
+            if (/\b\d\/|[-.]/.test(date)) {
+                if (!hasSeparator && /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(date)) field.value = date + SEPARATOR;
+                return;
+            }
+
+            var digitsBeforeCaret = value.slice(offset, caret).replace(/\D/g, '').length;
+            var digits = date.replace(/\D/g, '');
+            // In a full date a typed digit overwrites the next one instead of pushing the rest along.
+            if (digits.length > DATE_DIGITS) {
+                digits = digits.slice(0, digitsBeforeCaret) + digits.slice(digitsBeforeCaret + 1);
+            }
+            var masked = maskDate(digits.slice(0, DATE_DIGITS));
+            var finishedFirstDate = inFirstDate && digitsBeforeCaret >= DATE_DIGITS;
+            if (finishedFirstDate && !hasSeparator) after = SEPARATOR;
+            field.value = before + masked + after;
+            var position = before.length + positionAfterDigits(masked, digitsBeforeCaret);
+            setCaret(finishedFirstDate ? masked.length + SEPARATOR.length : position);
+        }
+
+        function setCaret(position) {
+            field.setSelectionRange(position, position);
+        }
+
+        // Keeps " to " out of the user's hands: every edit of the field passes through here first.
+        function protectSeparator(e) {
+            if (e.inputType === 'insertText' && e.data && e.data.length === 1 && !/[\d\/.-]/.test(e.data)) {
+                e.preventDefault();
+                return;
+            }
+            var value = field.value;
+            var sepStart = value.indexOf(SEPARATOR);
+            var start = field.selectionStart;
+            var end = field.selectionEnd;
+            if (sepStart === -1 || (start === 0 && end === value.length)) return;
+            var sepEnd = sepStart + SEPARATOR.length;
+            var deleting = e.inputType.indexOf('delete') === 0;
+
+            if (start === end) {
+                if (deleting && /Backward$/.test(e.inputType) && start === sepEnd) {
+                    e.preventDefault();
+                    setCaret(sepStart);
+                } else if (deleting && /Forward$/.test(e.inputType) && start === sepStart) {
+                    e.preventDefault();
+                    setCaret(sepEnd);
+                } else if (e.inputType === 'insertText' && start === sepStart && sepStart >= FULL_DATE_LENGTH) {
+                    setCaret(sepEnd);
+                }
+                return;
+            }
+
+            if (start < sepEnd && end > sepStart) {
+                e.preventDefault();
+                var left = value.slice(0, Math.min(start, sepStart)) + (deleting ? '' : e.data || '');
+                field.value = left + SEPARATOR + value.slice(Math.max(end, sepEnd));
+                setCaret(left.length);
+            }
+        }
+
+        // The cursor jumps over " to " instead of stopping inside it.
+        var lastCaret = 0;
+        function keepCaretOutOfSeparator() {
+            if (document.activeElement !== field || field.selectionStart !== field.selectionEnd) return;
+            var caret = field.selectionStart;
+            var sepStart = field.value.indexOf(SEPARATOR);
+            var sepEnd = sepStart + SEPARATOR.length;
+            if (sepStart !== -1 && caret > sepStart && caret < sepEnd) {
+                caret = lastCaret <= sepStart ? sepEnd : sepStart;
+                setCaret(caret);
+            }
+            lastCaret = caret;
+        }
+
+        var options = {
+            mode: 'range',
+            dateFormat: SHOWN_FORMAT,
+            allowInput: true,
+            defaultDate: startDates,
+            onReady: function(selectedDates, dateStr, instance) {
+                appliedKey = rangeKey(selectedDates);
+
+                // Capture phase, so these run before Flatpickr's own handlers.
+                field.addEventListener('keydown', function(e) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        normalizeField(instance);
+                    }
+                }, true);
+
+                field.addEventListener('blur', function(e) {
+                    var movedToCalendar = e.relatedTarget && instance.calendarContainer.contains(e.relatedTarget);
+                    if (!movedToCalendar) normalizeField(instance);
+                }, true);
+
+                ['mousedown', 'touchstart'].forEach(function(eventName) {
+                    document.addEventListener(eventName, function(e) {
+                        var outside = e.target !== field && !instance.calendarContainer.contains(e.target);
+                        if (outside && instance.isOpen) normalizeField(instance);
+                    }, true);
+                });
+
+                field.addEventListener('input', function(e) {
+                    if (e.inputType === 'insertText') formatTypedDate();
+                });
+
+                field.addEventListener('beforeinput', protectSeparator);
+                document.addEventListener('selectionchange', keepCaretOutOfSeparator);
+            },
+            onChange: function(selectedDates, dateStr, instance) {
+                if (selectedDates.length !== 1) applyRange(instance);
+            },
+            onClose: function(selectedDates, dateStr, instance) {
+                // Flatpickr drops a half-finished range when it closes: one date means that single day.
+                if (selectedDates.length === 1) {
+                    instance.setDate([selectedDates[0], selectedDates[0]], false);
+                }
+                applyRange(instance);
+            }
+        };
+        if (maxDate) options.maxDate = maxDate;
+        flatpickr(field, options);
+    });
+</script>
+{% endif %}
+{% endwith %}

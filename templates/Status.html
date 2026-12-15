@@ -10,962 +10,108 @@
 <!-- <link rel="stylesheet" href="https://cdn.datatables.net/fixedcolumns/4.3.0/css/fixedColumns.bootstrap5.min.css"> -->
 
 <style>
-    {% comment %} body {
-        font-family: Arial, Helvetica, sans-serif;
-
-    } {% endcomment %}
-    #example th{
-        text-align: center;
-        width: 10% !important;
+    /* Custom Toggle Switch */
+    .custom-switch {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        cursor: pointer;
+        user-select: none;
+        margin-bottom: 0;
     }
-    #example{
-       width: 100% !important;
+    .custom-switch input[type="checkbox"] {
+        position: absolute;
+        opacity: 0;
+        width: 0;
+        height: 0;
+        margin: 0;
+        pointer-events: none;
     }
-    
-    #example td{
-        text-align: center;
-    }
-    .flex-wrap {
-        position: relative !important;
-        margin-top: -60px !important; 
-        left: 70% !important; 
-    }
-    .text-left{
-        margin-bottom: 6.5% !important;
-    }
-    #example_filter{
-        float: left;
-        width: 50% !important;
-    }
-    #example_filter {
-        margin-top: 0% !important;
-        margin-right: 0rem !important;
-    }
-    #example striped{
-        margin-top : 1% !important;
-    }
-    .form-control-sm {
-        border: 0.3px solid black;
-        height:30px !important;
-      }
-    .dropdown-menu {
-        min-width: 7rem !important;
-        margin-top: 0 !important;
-        background-color: #6c757d;
-    }
-    .buttons-colvis{
-        left:-11px;
-        width: 95px !important;
-    }
-    .buttons-collection{
-        height: 35px;
-        width: 100% ;
-    }
-    .cw {
-        margin-left: 3px;
-        width: 34.83% ; 
-    }
-
-    .custom-width {
-        margin-left: 0px !important;
-        right : 0px !important;
-        width: 65% !important; 
-    }
-    #example_wrapper{
-        margin-top: 0.5% !important;
-    }
-    .row.dt-row {
-        margin-top: -25px ! important; 
-    }
-
-    * {
-        box-sizing: border-box;
-    }
-
-  .h3,
-    h3 {
-        margin-top: 80px;
-        font-size: 1.75rem;
-        border-block-end: 3px solid #e9ecef;
-    }
-
-
-    .iponame {
-        background-color: white;
-        height: 35px;
-        margin: 35px 0px;
-        width: 100%;
-        text-align: center;
-    }
-
-   
-    .container-fluid {
-        margin-top: -31px;
-        width: 100%;
-        padding-right: 30px;
-        padding-left: 30px;
-        margin-right: auto;
-        margin-left: auto;
-        {% comment %} margin-bottom: 0%;   {% endcomment %}
-    }
-
-    table {
-        border-collapse: collapse;
-        border-spacing: 0;
-        width: 100%;
-        border: 1px solid #ddd;
-        margin-bottom: 1%;  
-    }
-
-    th,
-    td {
-        text-align: center;
-        padding: 5px;
-    }
-    thead th {
-        position: sticky !important;
-        left: 0;
-        background-color: #f1f1f1;
-        z-index: 11;
-    }
-    thead td {
-        text-align:center !important;
-        {% comment %} font-weight: bold; {% endcomment %}
-        unicode-bidi: isolate;
-    }
-    tbody th {
-        font-weight: normal;
-        position: sticky !important;
-        left: 0;
-        background-color: #f1f1f1;
-        {% comment %} z-index: 1; {% endcomment %}
-    }
-
-    tr:nth-child(even) {
-        background-color: #f2f2f2
-    }
-
-    .page-item.active .page-link {
-        z-index: 0;
-        color: #fff;
-        background-color: #007bff;
-        border-color: #007bff;
-    }
-    
-    .col-md-3 {
+    .custom-switch-track {
         display: inline-block;
-        margin-left: -4px;
+        position: relative;
+        width: 36px;
+        height: 18px;
+        background-color: #adb5bd;
+        border-radius: 18px;
+        transition: background-color 0.25s ease;
+        vertical-align: middle;
+        cursor: pointer;
+        margin-right: 8px;
+        flex-shrink: 0;
+    }
+    .custom-switch-track::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 14px;
+        height: 14px;
+        background-color: #ffffff;
+        border-radius: 50%;
+        transition: transform 0.25s ease;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+    .custom-switch input[type="checkbox"]:checked + .custom-switch-track {
+        background-color: #007bff;
+    }
+    .custom-switch input[type="checkbox"]:checked + .custom-switch-track::after {
+        transform: translateX(18px);
     }
 
+    body.hide-avg-rate .row-avg-wrapper { display: none !important; }
 
-    table.table-sortable th.currently-sorted[data-sort-dir="asc"]::after {
-        content: "\25b2";
-    }
+    * { box-sizing: border-box; }
+    .h3, h3 { margin-top: 80px; font-size: 1.75rem; border-block-end: 3px solid #e9ecef; }
+    .iponame { background-color: white; height: 35px; margin: 35px 0; width: 100%; text-align: center; }
+    .container-fluid { width: 100%; padding-right: 30px; padding-left: 30px; margin-right: auto; margin-left: auto; }
+    .status-toolbar { margin-top: 75px; }
 
-    table.table-sortable th.currently-sorted[data-sort-dir="desc"]::after {
-        content: "\25bc";
-    }
+    table { border-collapse: collapse; border-spacing: 0; width: 100%; border: 1px solid #ddd; margin-bottom: 1%; }
+    th, td { text-align: center; padding: 5px; }
+    thead th { position: sticky !important; left: 0; background-color: #f1f1f1; z-index: 11; }
+    thead td { text-align: center !important; unicode-bidi: isolate; }
+    tbody th { font-weight: normal; position: sticky !important; left: 0; background-color: #f1f1f1; }
+    tr:nth-child(even) { background-color: #f2f2f2; }
+    #example { width: 100% !important; }
+    #example th { text-align: center; width: 10% !important; }
+    #example td { text-align: center; }
+    table.table-sortable th.currently-sorted[data-sort-dir="asc"]::after { content: "\25b2"; }
+    table.table-sortable th.currently-sorted[data-sort-dir="desc"]::after { content: "\25bc"; }
+    .page-item.active .page-link { z-index: 0; color: #fff; background-color: #007bff; border-color: #007bff; }
+    .form-control-sm { border: 0.3px solid black; height: 30px !important; }
+    .dropdown-menu { min-width: 7rem !important; margin-top: 0 !important; background-color: #6c757d; }
 
-    .footer {
-        position: fixed;
-        left: 0;
-        bottom: 0;
-        width: 100%;
-        background-color: #686868;
-        color: white;
-        text-align: center;
-        padding: 5px 0px;
-        z-index: 999;
-    }
+    /* Table tools: rows-per-page, Download, search on one line */
+    #example_wrapper > .row:first-child { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; margin: 0 0 8px; }
+    #example_wrapper > .row:first-child > div { display: contents; }
+    #example_length { grid-area: 1 / 1; justify-self: start; }
+    #example_wrapper .dt-buttons { grid-area: 1 / 2; }
+    #example_wrapper .dt-buttons .btn { border-radius: 4px; height: 35px; white-space: nowrap; }
+    #example_filter { grid-area: 1 / 3; justify-self: end; }
+    #example_length form, #example_filter label { display: flex; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
+    #example_filter input { margin: 0; }
+    #example_wrapper .row.dt-row { margin: 0; }
+    #example_wrapper .row.dt-row > div { padding: 0; }
 
-    .button {
-        margin: 0px 10px;
-        color: black;
-        background-color: antiquewhite;
-        width: auto;
-    }
+    /* Row count and page numbers under the table */
+    .status-pager { align-items: center; margin-top: 8px; margin-bottom: 8px; }
+    .status-pager p { margin: 0; }
 
-    .btn-dark.disabled,
-    .btn-dark:disabled {
-        color: #000;
-        background-color: #ffddaf;
-        border-color: #040404;
+    /* Phones and small tablets */
+    @media (max-width: 767.98px) {
+        .container-fluid { padding-right: 12px; padding-left: 12px; }
+        .status-toolbar { margin-top: 85px; gap: 4px; }
+        #example_wrapper > .row:first-child { grid-template-columns: auto minmax(0, 1fr); }
+        #example_wrapper .dt-buttons { grid-area: 1 / 1 / 2 / -1; display: flex; }
+        #example_wrapper .dt-buttons .btn-group, #example_wrapper .dt-buttons .btn { width: 100%; }
+        #example_wrapper .dt-buttons .btn { height: 38px; }
+        #example_length { grid-area: 2 / 1; }
+        #example_filter { grid-area: 2 / 2; justify-self: stretch; }
+        #example_filter input { flex: 1; min-width: 0; width: auto !important; }
+        .status-pager p { text-align: center; margin-bottom: 8px; }
+        .status-pager .pagination { justify-content: center !important; margin-right: 0 !important; flex-wrap: wrap; }
     }
-
-    .wc{
-        padding-left: 0px;
-    }
-    @media screen and (min-width: 7651px) and (max-width: 8650px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 86.3rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 100.5% !important;
-        }
-        .flex-wrap {
-            left: 75% !important;
-        }
-        #example_paginate{
-            margin-right: -1%;
-        }
-    }
-    @media screen and (min-width: 5751px) and (max-width: 7650px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 71.3rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 100.5% !important;
-        }
-        .flex-wrap {
-            left: 75% !important;
-        }
-        #example_paginate{
-            margin-right: -1%;
-        }
-    }
-    @media screen and (min-width: 3951px) and (max-width: 5750px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 53.8rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 100.8% !important;
-        }
-        .flex-wrap {
-            left: 72% !important;
-        }
-        #example_paginate{
-            margin-right: -1%;
-        }
-    }
-    @media screen and (min-width: 3051px) and (max-width: 3950px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 35rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 100.8% !important;
-        }
-        .flex-wrap {
-            left: 72% !important;
-        }
-        #example_paginate{
-            margin-right: -1%;
-        }
-    }
-    @media screen and (min-width: 2851px) and (max-width: 3050px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 32.3rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 101.5% !important;
-        }
-        .flex-wrap {
-            left: 72% !important;
-        }
-        #example_paginate{
-            margin-right: -1%;
-        }
-    }
-    @media screen and (min-width: 2551px) and (max-width: 2850px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 28.3rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 101.5% !important;
-        }
-        .flex-wrap {
-            left: 72% !important;
-        }
-        #example_paginate{
-            margin-right: -1%;
-        }
-    }
-    @media screen and (min-width: 2351px) and (max-width: 2550px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 26.3rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 101.5% !important;
-        }
-        #example_paginate{
-            margin-right: -1%;
-        }
-    }
-    @media screen and (min-width: 1951px) and (max-width: 2350px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 22.3rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 101.5% !important;
-        }
-    }
-    @media screen and (min-width: 1884px) and (max-width: 1951px){
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 20.3rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-        {% comment %} div.dataTables_wrapper div.dt-row {
-            position: relative;
-            width: 100.5% !important;
-        } {% endcomment %}
-    }
-    @media screen and (min-width: 1811px) and (max-width: 1883px) {
-        #example_filter {
-            margin-top: 0% !important;
-            margin-left: 20.3rem !important;
-        }
-        .cw {
-            margin-left: 3px;
-            width: 33.83%;
-        }
-    }
-    @media screen and (min-width: 1751px) and (max-width: 1810px) {
-        #example_filter {
-            {% comment %} margin-top: -8% !important; {% endcomment %}
-            margin-left: 86.7rem !important;
-            margin-top: -10% !important;
-        }
-    }
-    @media screen and (min-width: 1695px) and (max-width: 1750px) {
-        #example_filter {
-            margin-top: -10% !important;
-            margin-left: 83.8rem !important;
-        }
-    }
-    @media (min-width: 1621px) and (max-width: 1694px) {
-        #example_filter {
-            margin-top: -11% !important;
-            margin-left: 80rem !important;
-        }  
-        .flex-wrap {
-            left: 70% !important;
-        }     
-    }
-    @media (min-width: 1583px) and (max-width: 1620px) {
-        #example_filter {
-            margin-top: -11% !important;
-            margin-left: 77.8rem !important;
-        }  
-        .flex-wrap {
-            left: 70% !important;
-        }     
-    }
-    @media (min-width: 1541px) and (max-width: 1582px) {
-        #example_filter {
-            margin-top: -11% !important;
-            margin-left: 75.8rem !important;
-        }  
-        .flex-wrap {
-            left: 70% !important;
-        }     
-    }
-    @media (min-width: 1481px) and (max-width: 1540px) {
-        #example_filter {
-            margin-top: -12% !important;
-            margin-left: 72.2rem !important;
-        }  
-    }
-    @media (min-width: 1431px) and (max-width: 1480px) {
-        #example_filter {
-            margin-top: -12% !important;
-            margin-left: 69rem !important;
-        }  
-    }
-    @media (min-width: 1365px) and (max-width: 1430px) {
-        #example_filter {
-            margin-top: -13% !important;
-            margin-left: 65rem !important;
-        }  
-    }
-    @media (min-width: 1301px) and (max-width: 1364px) {
-        #example_filter {
-            margin-top: -13% !important;
-            margin-left: 60.8rem !important;
-        }  
-    }
-    @media (min-width: 1250px) and (max-width: 1300px) {
-        #example_filter {
-            margin-top: -14%!important;
-            margin-left: 57.8rem !important;
-        }  
-        .flex-wrap {
-            left: 68% !important;
-        }     
-    }
-    @media (min-width: 1200px) and (max-width: 1249px) {
-        #example_filter {
-            margin-top: -15%!important;
-            margin-left: 54.5rem !important;
-        }  
-        .flex-wrap {
-            left: 68% !important;
-        }     
-    }
-    @media (min-width: 1120px) and (max-width: 1199px) {
-        #example_filter {
-            margin-top: -16% !important;
-            margin-left: 49.7rem !important;
-        } 
-        .container-fluid {
-            margin-bottom: 8%;
-        }   
-    }
-    @media (min-width: 1069px) and (max-width: 1119px) {
-        #example_filter {
-            margin-top: -16% !important;
-            margin-left: 46rem !important;
-        } 
-        .container-fluid {
-            margin-bottom: 8%;
-        }   
-    }
-    @media (min-width: 992px) and (max-width: 1068px) {
-        #example_filter {
-            margin-top: -18%!important;
-            margin-left: 41.5rem !important;
-        }  
-        .flex-wrap {
-            left: 64% !important;
-        } 
-        .container-fluid {
-            margin-bottom: 9%;
-        }   
-    }
-    @media (min-width: 960px) and (max-width: 991px) {
-        #example_filter {
-            margin-top: -20% !important;
-            margin-left: 39.7rem !important;
-        } 
-        .flex-wrap {
-            left: 57% !important;
-        } 
-        .container-fluid {
-            margin-bottom: 13%;
-        }   
-        #example_wrapper {
-            margin-top: 1.5% !important;
-        }
-    }
-    @media (min-width: 882px) and (max-width: 959px) {
-        #example_filter {
-            margin-top: -20% !important;
-            margin-left: 34.7rem !important;
-        } 
-        .flex-wrap {
-            left: 48% !important;
-        } 
-        .container-fluid {
-            margin-bottom: 13%;
-        }   
-    }
-    @media (min-width: 809px) and (max-width: 881px) {
-        #example_filter {
-            margin-top: -22% !important;
-            margin-left: 30rem !important;
-        } 
-        .flex-wrap {
-            left: 48% !important;
-        }
-        .container-fluid {
-            margin-bottom: 13%;
-        }    
-    }
-    @media (min-width: 768px) and (max-width: 808px) {
-        #example_filter {
-            margin-top: -24%!important;
-            margin-left: 27.5rem !important;
-        }  
-        .flex-wrap {
-            left: 48% !important;
-        }   
-        .container-fluid {
-            margin-bottom: 13%;
-        } 
-    }
-    @media (min-width: 700px) and (max-width: 767px) {
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-        #example_wrapper {
-            margin-top: -0.5% !important;
-        }
-        .iponame {
-            margin-top: 54px;         
-        } 
-        .slr{
-            position: absolute;
-            top: 31%;
-            left: 1%;
-        }
-        .form-control-sm {
-            width: 157% !important;
-        }
-        .fc{
-            margin-top: 15%;
-        }
-        #example_length{
-            margin-right: 69%;
-        }
-        .flex-wrap{
-            margin-top: 2% !important;
-            margin-left: -23% !important;
-            width: 60% !important;
-        }
-        #example_filter{
-            margin-top: -19% !important;
-            margin-bottom: 9% !important;
-            margin-left: 24.8rem !important;
-        }
-    }
-    @media (min-width: 649px) and (max-width: 699px) {
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-        #example_wrapper {
-            margin-top: -1.5% !important;
-        }
-        .iponame {
-            margin-top: 54px;         
-        } 
-        .slr{
-            position: absolute;
-            top: 31%;
-            left: 1%;
-        }
-        .form-control-sm {
-            width: 157% !important;
-        }
-        .fc{
-            margin-top: 15%;
-        }
-        #example_length{
-            margin-right: 69%;
-        }
-        .flex-wrap{
-            margin-top: 2% !important;
-            margin-left: -23% !important;
-            width: 60% !important;
-        }
-        #example_filter{
-            margin-top: -20% !important;
-            margin-bottom: 9% !important;
-            margin-left: 22.5rem !important;
-        }
-    }
-    @media (min-width: 576px) and (max-width: 648px) {
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-        #example_wrapper {
-            margin-top: 6.5% !important;
-        }
-        .iponame {
-            margin-top: 54px;         
-        } 
-        .slr{
-            position: absolute;
-            top: 31%;
-            left: 1%;
-        }
-        .form-control-sm {
-            width: 209% !important;
-        }
-        .fc{
-            margin-top: 15%;
-        }
-        #example_length{
-            margin-right: 69%;
-        }
-        .flex-wrap{
-            margin-top: -15% !important;
-            margin-left: -23% !important;
-            width: 60% !important;
-        }
-        #example_filter{
-            margin-top: -9% !important;
-            margin-bottom: 9% !important;
-            margin-left: 16.5rem !important;
-        }
-    }
-    @media (min-width: 466px) and (max-width: 575px) {
-        .flex-wrap{
-            margin-top: -24% !important;
-            margin-left: -22% !important;
-        }
-        #example_length{
-            margin-right: 69%;
-        }
-        .iponame{
-            margin: 55px 0px;
-        }        
-        #example_filter{
-            margin-top: -17% !important;
-            margin-bottom: 15.5% !important;
-            margin-left: 125% !important;
-            width: auto !important;
-        }
-        #example_wrapper {
-            margin-top: 10.5% !important;
-            margin-bottom: 4%;
-        }
-        .slr{
-            position: absolute;
-            top: 31%;
-            left: 1%;
-        }
-        .fc{
-            margin-top: 19.5% !important;
-        }
-        .form-control-sm {
-            width: 209% !important;
-        }
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-    }
-
-    @media (min-width: 415px) and (max-width: 465px) {
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-        .iponame {
-            margin-top: 54px;         
-        } 
-        .fc{
-            margin-top: 19%;
-        }
-        #example_length{
-            margin-right: 69%;
-        }
-        .flex-wrap{
-            margin-top: -27% !important;
-            margin-left: -10% !important;
-            width: 89% !important;
-        }
-        .buttons-collection{
-            width: 100px ;
-        }
-        .buttons-colvis{
-            width: 95px !important; ;
-        }
-        #example_wrapper {
-            margin-top: 12.5% !important;
-        }
-        #example_filter{
-            margin-top: -17% !important;
-            margin-bottom: 15.5% !important;
-            margin-left: 139% !important;
-        }
-        .form-control-sm {
-            width: 153% !important;
-        }
-        .slr{
-            position: absolute;
-            top: 47%;
-            left: 1%;
-        }
-    }
-    @media (min-width: 400px) and (max-width: 414px) {
-        #example_length{
-            margin-right: 69%;
-        }
-        .flex-wrap{
-            margin-top: -2% !important;
-            margin-left: -32% !important;
-        }
-        #example_filter{
-            margin-top: 1% !important;
-            margin-bottom: 19% !important;
-            margin-left: 132% !important;
-        }
-        .form-control-sm {
-            width: 153% !important;
-        }
-        #example_wrapper {
-            margin-top: 2.5% !important;
-        }
-        .buttons-colvis {
-            left: -7% !important;
-            top: 0 !important;
-        }
-        .buttons-collection{
-            left: 6%;
-            top: 0%;
-        }
-        .container-fluid {
-            margin-bottom: 4%;
-            margin-top: 19%;
-        }
-        .iponame {
-            margin: 56px 0px;
-        }
-        .slr{
-            position: absolute;
-            top: 115%;
-            left: 1%;
-        }
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-    }
-    @media (min-width: 377px) and (max-width: 399px) {
-        #example_length{
-            margin-right: 69%;
-        }
-        .cw {
-            margin-left: -89px;
-        }
-        .flex-wrap {
-            margin-top: 0% !important;
-            margin-left: -15% !important;
-            margin-bottom: 11% !important;
-        }
-        #example_filter{
-            margin-top: -4% !important;
-            margin-bottom: 19% !important;
-            margin-right: 64% !important;
-        }
-        .form-control-sm {
-            width: 171% !important;
-        }
-        .buttons-colvis {
-            left: -7% !important;
-            top: 0 !important;
-        }
-        .buttons-collection{
-            left: 6%;
-            top: 0%;
-        }
-        .container-fluid {
-            margin-bottom: 4%;
-            margin-top: 24%;
-        }
-        .iponame {
-            margin: 56px 0px;
-        }
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-    }
-    @media (min-width: 308px) and (max-width: 376px) {
-        #example_length{
-            margin-right: 69%;
-        }
-        .flex-wrap{
-            margin-top: 24% !important;
-            margin-left: -62% !important;
-        }
-        #example_filter{
-            margin-top: -35% !important;
-            margin-bottom: 19% !important;
-            margin-right: 64% !important;
-        }
-        .form-control-sm {
-            width: 171% !important;
-        }
-        .buttons-colvis {
-            left: -7% !important;
-            top: 0 !important;
-        }
-        .buttons-collection{
-            left: 96%;
-            top: -99% ;
-        }
-        .container-fluid {
-            margin-bottom: 8%;
-            margin-top: 29%;
-        }
-        .iponame {
-            margin: 56px 0px;
-            font-size: 7vw !important;
-
-        }
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-    }
-
-    @media (min-width: 280px) and (max-width: 307px) {
-        .footer{
-            position: sticky;
-            top: 100vh;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            background-color: #686868;
-            color: white;
-            text-align: center;
-            padding: 5px 0px;
-            display: grid;
-            z-index: 999;
-        }
-        
-        .iponame {
-            margin-top: 54px;    
-            font-size: 7vw !important;     
-        } 
-
-        .fc{
-            margin-top: 30%;
-        }
-        #example_length{
-            margin-right: 69%;
-        }
-        .flex-wrap{
-            margin-top: 23% !important;
-            margin-left: -62% !important;
-        }
-        #example_filter{
-            margin-top: -56% !important;
-            margin-bottom: 25% !important;
-            margin-right: 69% !important;
-        }
-        .form-control-sm {
-            width: 171% !important;
-        }
-        .buttons-colvis {
-            left: -7% !important;
-            top: 0 !important;
-        }
-        .buttons-collection{
-            left: 96%;
-            top: -99% ;
-        }
-    }
-    
-    /* Add these styles for better fixed columns appearance */
-   
 </style>
 
 {% endblock %}
@@ -1008,12 +154,26 @@
 
 
 <h3 class="fixed-top iponame" style="z-index: 9; position: fixed;">{{IPOName}}</h3>
-<button onclick="exportTableToExcel('example', 'my_excel_file')">Export to Excel</button>
 
 
 
-<div class="container-fluid fc">
-    <h3>Group Wise Billing</h3>
+<div class="container-fluid">
+    <div class="row align-items-center border-bottom mb-2 pb-1 status-toolbar">
+        <div class="col-12 col-md-4 status-toolbar-title">
+            <h3 class="m-0 border-0 p-0 text-nowrap" style="margin-top: 0 !important; font-size: 1.75rem; border: none !important;">Group Wise Billing</h3>
+        </div>
+        <div class="col-12 col-md-4 text-md-center status-toolbar-center">
+            <label title="Show or hide average rates (@ [avg])" class="custom-switch mb-0" style="cursor: pointer;">
+                <input type="checkbox" id="toggleAvgRateSwitch" checked>
+                <span class="custom-switch-track"></span>
+                <span class="font-weight-bold" style="font-size: 13px; font-weight: 700; white-space: nowrap; cursor: pointer; color: #212529;">
+                    Shares with average
+                </span>
+            </label>
+        </div>
+        <div class="d-none d-md-block col-md-4"></div>
+    </div>
+    
     
     {% if IPOName.IPOType == "SME" %}
     
@@ -1029,7 +189,7 @@
     
     {%endif%}
 
-    <div class="row">
+    <div class="row status-pager">
         <div class="col-md-6">
             <!-- Total rows and current range display (left aligned) -->
             <p class="text-left">
@@ -1135,18 +295,7 @@
     
 </div>
 
-    <div class="footer">
-        {% comment %} <a href="/{{IPOid}}/SetRate" class="btn button btn-dark"><span>Set Rate</span></a> {% endcomment %}
-        <a href="/{{IPOid}}/BUY" class="btn button btn-dark"><span>BUY</span></a>
-        <a href="/{{IPOid}}/SELL" class="btn button btn-dark"><span>SELL</span></a>
-        <a href="/{{IPOid}}/Order" class="btn button btn-dark"><span>Orders</span></a>
-        <a href="/{{IPOid}}/OrderDetail/BUY" class="btn button btn-dark" style="white-space: nowrap;"><span>App. Buy Order (PAN)</span></a>
-        <a href="/{{IPOid}}/OrderDetail/SELL" class="btn button btn-dark" style="white-space: nowrap;"><span>App. Sell Order (PAN)</span></a>
-        <a href="/{{IPOid}}/Billing" class="btn button btn-dark"><span>Client Wise Billing</span></a>
-        <a href="/{{IPOid}}/Status" class="btn button btn-dark disabled"><span>Group Wise Billing</span></a>
-        <a href="/{{IPOid}}/Dashboard/A" class="btn button btn-dark"><span>Analysis</span></a>
-        <!-- <a href="PremiumBilling" class="btn button btn-dark" style="white-space: nowrap;"><span>Premium Billing</span></a> -->
-    </div>
+    {% include "partials/ipo_footer.html" with footer_active='Status' %}
 
 
 {% comment %} <script>
@@ -1210,7 +359,7 @@
     }
 </script>
 
-{% comment %} <script>
+<!-- {% comment %} <script>
     $(document).ready(function () {
         $('#bootstrapdatatable').DataTable({
             "aLengthMenu": [[25, 50, 100, -1], [25, 50, 100, "All"]],
@@ -1223,7 +372,7 @@
         scrollX: true,
         pageLength: 50
     }); 
-</script> {% endcomment %}
+</script> {% endcomment %} -->
 
 {% comment %} <script>
     $('table.table-sortable th').on('click', function (e) {
@@ -1319,20 +468,14 @@
                 {   
                     extend: 'collection',
                     text: 'Download',
-                    buttons:[
+                    buttons: getUniversalExportButtons(
                         {
-                            extend: 'excelHtml5',
-                            text: 'Excel',
                             exportOptions: {
                                 columns: ':visible',
                                 rows: ':visible',
-                            },
-                            customize: function(xlsx) {
-                                var sheet = xlsx.xl.worksheets['sheet1.xml'];
-                                $('row:first c', sheet).attr('s', '2');
                             }
                         }
-                    ]
+                    )
                 }                
             ],
             
@@ -1340,13 +483,6 @@
                 info: 'Showing _START_ to _END_ of _TOTAL_ Rows',
                 infoFiltered: '(filtered from _MAX_ total Rows)',
                 emptyTable: "No data available",
-                lengthMenu: 'Show <select>' +
-                    '<option value="50">50</option>' +
-                    '<option value="100">100</option>' +
-                    '<option value="150">150</option>' +
-                    '<option value="200">200</option>' +
-                    '<option value="-1">All</option>' +
-                    '</select> Rows',
                 search: 'Search:',
                 paginate: {
                     first: 'First',
@@ -1362,23 +498,32 @@
             order: [[1, 'asc']]
         });
 
-        $('select[name="example_length"] option[value="-1"]').text('All');
-        
+        function fillTableHeight() {
+            const scroller = document.querySelector('#example_wrapper .dataTables_scrollBody');
+            const pager = document.querySelector('.status-pager');
+            const footer = document.querySelector('.footer');
+            if (!scroller || !pager) return;
+            const fixedFooter = footer && getComputedStyle(footer).position === 'fixed' ? footer.offsetHeight : 0;
+            const top = scroller.getBoundingClientRect().top + window.scrollY;
+            const height = Math.max(window.innerHeight - top - pager.offsetHeight - fixedFooter - 20, 240) + 'px';
+            scroller.style.height = height;
+            scroller.style.maxHeight = height;
+        }
+        table.on('draw column-visibility', fillTableHeight);
+        $(window).on('resize load', fillTableHeight);
+        // once the rows-per-page control and the buttons are in place
+        setTimeout(fillTableHeight, 0);
+
         table.buttons().container()
             .appendTo( '#example_wrapper .col-md-6:eq(0)' );
 
-        var dataTableLengthDiv = document.getElementById('example_length');
-        var firstLabel = dataTableLengthDiv.querySelector('label');
-        if (firstLabel) {
-            firstLabel.classList.add('slr');
-        }
 
         // Live debounce search across all database records
         var searchDebounceTimer = null;
         var $mainSearch = $('#example_filter input, .dataTables_filter input');
 
         // Unbind DataTables default instant search handler
-        $mainSearch.unbind();
+        $mainSearch.unbind();   
 
         var isSubmittingOrderSearch = false;
 
@@ -1404,7 +549,15 @@
         var initialSearch = "{{ SearchQuery|default:''|escapejs }}";
         $mainSearch.val(initialSearch);
 
+        // The restore below re-runs at 20-800 ms after load. Once the user starts typing, clicking or
+        // pasting, stop: otherwise it wipes what they typed or pulls the cursor into the search box.
+        var userTouchedPage = false;
+        ['keydown', 'input', 'mousedown', 'touchstart', 'paste'].forEach(function (evName) {
+            document.addEventListener(evName, function () { userTouchedPage = true; }, { capture: true, once: true });
+        });
+
         function restoreOrderSearchFocus() {
+            if (userTouchedPage) return;
             if (sessionStorage.getItem('status_search_focused') === 'true' || initialSearch.length > 0) {
                 var $input = $('#example_filter input, .dataTables_filter input').filter(':visible').first();
                 if ($input.length) {
@@ -1459,12 +612,10 @@
     $(document).ready(function() {
         // Initialize DataTables instance
         // Remove the existing rows selection dropdown and pagination if needed
-        $('.slr').remove();
         $('#example_paginate').remove();
         
         // Create the new form HTML for rows per page selection
         var formHtml = `
-        <label class='slr' for="page_size"> 
             <form method="POST" action="/{{IPOid}}/Status"> 
                 {% csrf_token %}
                 Show
@@ -1480,105 +631,102 @@
                 <input type="hidden" name="page" value="{{ page_obj.number }}">
                 <input type="hidden" name="SearchQuery" value="{{ SearchQuery|default:'' }}">
             </form>
-            </label>
         `;
     
         // Append the form to a specific element
-        $('.dataTables_length').append(formHtml);
+        $('.dataTables_length').html(formHtml);
 
         // Update page length when selection is changed
-        {% comment %} $('#status_page_size').on('change', function() {
-            var pageSize = $(this).val();
-            if (pageSize === 'All') {
-                table.page.len(-1).draw(); // Show all rows if "All" is selected
-            } else {
-                table.page.len(parseInt(pageSize)).draw(); // Set to selected page length
-            }
-        });
+        // {% comment %} $('#status_page_size').on('change', function() {
+        //     var pageSize = $(this).val();
+        //     if (pageSize === 'All') {
+        //         table.page.len(-1).draw(); // Show all rows if "All" is selected
+        //     } else {
+        //         table.page.len(parseInt(pageSize)).draw(); // Set to selected page length
+        //     }
+        // });
 
-        // Set the initial page length when the page loads (from the server-side)
-        table.page.len({{ status_page_size|default:50 }}).draw(); {% endcomment %}
+        // // Set the initial page length when the page loads (from the server-side)
+        // table.page.len({{ status_page_size|default:50 }}).draw(); {% endcomment %}
     });
 </script>
 <script>
-    function updateTellyStatus(checkbox) {
-        const groupName = checkbox.value;
-        const status = checkbox.checked;
-        const IPO_id = "{{IPOid}}"
+    // Tally is saved in the background (as on the Positions page): no reload, so the scroll position, search
+    // and sort stay. The row shows a small spinner, and a tick that could not be saved is taken back.
+    const TALLY_SPINNER = '<span class="loader-style-4" style="display:inline-block; width:18px; --b:4px;"></span>';
 
-        fetch('/update-telly-status/', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'X-CSRFToken': getCookie('csrftoken')  // Required for Django
-        },
-        body: JSON.stringify({
-            updateType:'One',
-            groupname: groupName,
-            status: status,
-            IPO_id:IPO_id
-        })
+    function saveTally(body) {
+        return fetch('/update-telly-status/', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken')},
+            body: JSON.stringify(Object.assign({IPO_id: "{{IPOid}}"}, body))
         })
         .then(response => response.json())
         .then(data => {
-        if (data.success) {
-            window.location.reload();
-        } else {
-            window.location.reload();
-            alert('Failed to update!');
-        }
+            if (!data.success) throw new Error(data.error || data.message || 'not saved');
+            return data;
         });
     }
+
+    // the time shown under a row's Tally box
+    function tallyStamp(checkbox) {
+        return checkbox.closest('th, td').querySelector('.tally-time-div');
+    }
+
+    function updateTellyStatus(checkbox) {
+        const status = checkbox.checked;
+        const stamp = tallyStamp(checkbox);
+        const before = stamp.innerHTML;
+        stamp.innerHTML = TALLY_SPINNER;
+        checkbox.disabled = true;
+
+        saveTally({updateType: 'One', groupname: checkbox.value, status: status})
+            .then(data => { stamp.innerHTML = data.ts_str || ''; })
+            .catch(() => {
+                checkbox.checked = !status;
+                stamp.innerHTML = before;
+                alert('Could not save the Tally. Please try again.');
+            })
+            .finally(() => {
+                checkbox.disabled = false;
+                updateMasterTallyCheckbox();
+            });
+    }
+
     function updateAllTellyStatus(masterCheckbox) {
         const isChecked = masterCheckbox.checked;
-        const groupCheckboxes = document.querySelectorAll('.group-checkbox');
-        const IPO_id = "{{IPOid}}";
-        const groupNames = Array.from(groupCheckboxes).map(cb => cb.value);
-
-        // Update all individual checkboxes
-        groupCheckboxes.forEach(checkbox => {
-            checkbox.checked = isChecked;
+        const rows = Array.from(document.querySelectorAll('.group-checkbox'))
+            .map(box => ({box: box, was: box.checked, stamp: tallyStamp(box), time: tallyStamp(box).innerHTML}));
+        rows.forEach(row => {
+            row.box.checked = isChecked;
+            row.box.disabled = true;
+            row.stamp.innerHTML = TALLY_SPINNER;
         });
+        masterCheckbox.disabled = true;
 
-        // Send a single POST request to update all groups
-        fetch('/update-telly-status/', { // You'll need to create this URL and view
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': getCookie('csrftoken')
-            },
-            body: JSON.stringify({
-                updateType:'All',
-                group_names: groupNames,
-                status: isChecked,
-                IPO_id: IPO_id
-            })
-        })
-        .then(response => response.json())
-        .then(data => {
-            if (data.success) {
-                window.location.reload();
-            } else {
-                alert('Failed to update all groups!');
-                // Revert master checkbox and individual checkboxes on failure
+        saveTally({updateType: 'All', group_names: rows.map(row => row.box.value), status: isChecked})
+            .then(data => rows.forEach(row => {
+                // ticking stamps every group with the same time; un-ticking keeps each group's own last time
+                if (isChecked) row.stamp.innerHTML = data.ts_str || '';
+                else row.stamp.innerHTML = row.time && !row.time.startsWith('Last: ') ? 'Last: ' + row.time : row.time;
+            }))
+            .catch(() => {
                 masterCheckbox.checked = !isChecked;
-                groupCheckboxes.forEach(checkbox => {
-                    checkbox.checked = !isChecked;
-                });
-            }
-        });
+                rows.forEach(row => { row.box.checked = row.was; row.stamp.innerHTML = row.time; });
+                alert('Could not save the Tally. Please try again.');
+            })
+            .finally(() => {
+                masterCheckbox.disabled = false;
+                rows.forEach(row => { row.box.disabled = false; });
+                updateMasterTallyCheckbox();
+            });
     }
 
     function updateMasterTallyCheckbox() {
-        const masterCheckbox = document.getElementById('master-tally-checkbox');
         const groupCheckboxes = document.querySelectorAll('.group-checkbox');
-        if (!masterCheckbox) {
-            return;
-        }
         const allChecked = Array.from(groupCheckboxes).every(checkbox => checkbox.checked);
-        if (masterCheckbox) {
-            masterCheckbox.checked = allChecked;
-        }
+        // the table header exists twice once the table scrolls: keep both boxes the same
+        document.querySelectorAll('[id="master-tally-checkbox"]').forEach(master => { master.checked = allChecked; });
     }
 
     // Call updateMasterTallyCheckbox on page load
@@ -1614,11 +762,246 @@
 </script>
 <script>
     $(document).ready(function() {
-      $(".col-sm-12.col-md-6:first").addClass("custom-width");
-      $(".col-sm-12.col-md-6").addClass("cw");
       $(".dt-row:first").addClass("table-responsive");
-  });
+
+      // Initialize and handle Show Avg toggle state
+      var savedShowAvg = localStorage.getItem('positions_show_avg');
+      if (savedShowAvg === 'false') {
+          $('#toggleAvgRateSwitch').prop('checked', false);
+          $('body').addClass('hide-avg-rate');
+      } else {
+          $('#toggleAvgRateSwitch').prop('checked', true);
+          $('body').removeClass('hide-avg-rate');
+      }
+
+      $('#toggleAvgRateSwitch').on('change', function () {
+          var isChecked = $(this).is(':checked');
+          if (isChecked) {
+              $('body').removeClass('hide-avg-rate');
+              localStorage.setItem('positions_show_avg', 'true');
+          } else {
+              $('body').addClass('hide-avg-rate');
+              localStorage.setItem('positions_show_avg', 'false');
+          }
+      });
+      
+      // green for a moment after a copy. !important: a ticked row forces its blue on every cell that way
+      function flashCopied(cell) {
+          clearTimeout(cell.copyFlash);
+          cell.style.setProperty('background-color', '#d4edda', 'important');
+          cell.copyFlash = setTimeout(function() { cell.style.removeProperty('background-color'); }, 400);
+      }
+
+      $('body').on('click', '.copy-shares-btn', function(e) {
+          e.stopPropagation();
+          var $cell = $(this).closest('td');
+          var titleStr = $cell.attr('data-bs-original-title') || $cell.attr('data-original-title') || $cell.attr('title') || '';
+          
+          if (!titleStr.includes('Kostak:')) {
+              return;
+          }
+          
+          var $row = $cell.closest('tr');
+          var ipoName = document.title.split('-')[0].trim();
+          var groupName = $row.find('th:eq(1)').length ? $row.find('th:eq(1)').text().trim() : $row.find('td:eq(1)').text().trim();
+          
+          var $btn = $(this);
+          
+          var kShares = parseFloat($btn.data('k-shares')) || 0;
+          var kCount = parseInt($btn.data('k-count')) || 0;
+          var kAvg = $btn.attr('data-k-avg');
+          
+          var stShares = parseFloat($btn.data('st-shares')) || 0;
+          var stCount = parseInt($btn.data('st-count')) || 0;
+          var stAvg = $btn.attr('data-st-avg');
+          
+          var pShares = parseFloat($btn.data('p-shares')) || 0;
+          var pAvg = $btn.attr('data-p-avg');
+          
+          var totalShares = parseFloat($btn.data('total-shares')) || 0;
+          var totalAvg = $btn.attr('data-total-avg');
+          
+          // --- FIXED FORMATTING METHOD ---
+          var itemsToFormat = [];
+          if (kShares !== 0) {
+              itemsToFormat.push({ label: "Kostak", shares: kShares, avgRate: kAvg, count: kCount });
+          }
+          if (stShares !== 0) {
+              itemsToFormat.push({ label: "Subject to", shares: stShares, avgRate: stAvg, count: stCount });
+          }
+          if (pShares !== 0) {
+              itemsToFormat.push({ label: "Premium", shares: pShares, avgRate: pAvg, count: 0 });
+          }
+          
+          var totalItem = { label: "Total Shares", shares: totalShares, avgRate: totalAvg, count: 0 };
+          
+          var allItems = itemsToFormat.concat([totalItem]);
+          var maxShareLen = 0;
+          allItems.forEach(function(item) {
+              var sStr = item.shares.toLocaleString('en-IN');
+              if (sStr.length > maxShareLen) {
+                  maxShareLen = sStr.length;
+              }
+          });
+          
+          var showAvgRate = !$('body').hasClass('hide-avg-rate');
+
+          function formatLine(item, maxLen) {
+              var extra = "";
+              if (item.label !== "Premium" && item.label !== "Total Shares" && item.count !== 0) {
+                  extra = " (" + item.count.toLocaleString('en-IN') + " Alloted)";
+              }
+              
+              var rateStr = (showAvgRate && item.avgRate !== undefined && item.avgRate !== null && item.avgRate !== "") ? " @ " + item.avgRate : "";
+              var shareStr = item.shares.toLocaleString('en-IN').padStart(maxLen, ' ');
+              
+              // Set strict boundaries for monospaced design layout
+              var LABEL_WIDTH = 13; 
+              var paddedLabel = item.label.padEnd(LABEL_WIDTH, ' ');
+              
+              return paddedLabel + shareStr + rateStr + extra;
+          }
+          
+          var formattedParts = itemsToFormat.map(function(item) {
+              return formatLine(item, maxShareLen);
+          });
+          
+          var header = ipoName + " - " + groupName;
+          
+          // Keep the raw text alignment pristine without mixing bold markdown stars inside the structure
+          var footerLine = formatLine(totalItem, maxShareLen);
+          
+          // Wrap only the values section inside triple backticks to enforce monospacing on WhatsApp
+          var monospacedBody = "```\n" + (formattedParts.length > 0 ? formattedParts.join("\n") + "\n" : "") + footerLine + "\n```";
+          
+          var textToCopy = header + "\n" + monospacedBody;
+          
+          function fallbackCopy(text) {
+              var $temp = $("<textarea>");
+              $("body").append($temp);
+              $temp.val(text).select();
+              try {
+                  document.execCommand("copy");
+              } catch (err) {
+                  console.error('Fallback copy failed', err);
+              }
+              $temp.remove();
+              clearSelection();
+          }
+          
+          function clearSelection() {
+              if (window.getSelection) {
+                  window.getSelection().removeAllRanges();
+              }
+              flashCopied($cell[0]);
+          }
+          
+          if (navigator.clipboard && window.isSecureContext) {
+              navigator.clipboard.writeText(textToCopy).then(function() {
+                  clearSelection();
+              }).catch(function(err) {
+                  fallbackCopy(textToCopy);
+              });
+          } else {
+              fallbackCopy(textToCopy);
+          }
+      });
+
+      // --- COPY AMOUNT BREAKDOWN HANDLER ---
+      $('body').on('click', '.copy-amount-btn', function(e) {
+          e.stopPropagation();
+          var $btn = $(this);
+          var $cell = $btn.closest('td');
+          var $row = $cell.closest('tr');
+          
+          var ipoName = document.title.split('-')[0].trim();
+          var groupName = $row.find('th:eq(1)').length ? $row.find('th:eq(1)').text().trim() : $row.find('td:eq(1)').text().trim();
+          
+          var kAmount = parseFloat($btn.data('k-amount')) || 0;
+          var stAmount = parseFloat($btn.data('st-amount')) || 0;
+          var pAmount = parseFloat($btn.data('p-amount')) || 0;
+          var totalAmount = parseFloat($btn.data('total-amount')) || 0;
+
+          var itemsToFormat = [];
+          if (kAmount !== 0) {
+              itemsToFormat.push({ label: "Kostak", amount: kAmount });
+          }
+          if (stAmount !== 0) {
+              itemsToFormat.push({ label: "Subject to", amount: stAmount });
+          }
+          if (pAmount !== 0) {
+              itemsToFormat.push({ label: "Premium", amount: pAmount });
+          }
+
+          var crDr = totalAmount >= 0 ? "Cr" : "Dr";
+          var totalFormattedVal = Math.abs(totalAmount).toLocaleString('en-IN') + " " + crDr;
+
+          // Helper to format any amount value with its own Cr/Dr suffix
+          function formatWithCrDr(val) {
+              var suffix = val >= 0 ? "Cr" : "Dr";
+              return Math.abs(val).toLocaleString('en-IN') + " " + suffix;
+          }
+
+          // Calculate max width for right-aligning amount values including Cr/Dr
+          var maxValLen = totalFormattedVal.length;
+          itemsToFormat.forEach(function(item) {
+              var formattedStr = formatWithCrDr(item.amount);
+              if (formattedStr.length > maxValLen) {
+                  maxValLen = formattedStr.length;
+              }
+          });
+
+          var LABEL_WIDTH = 13;
+          function formatAmountLine(label, valStr) {
+              var paddedLabel = label.padEnd(LABEL_WIDTH, ' ');
+              var paddedVal = valStr.padStart(maxValLen, ' ');
+              return paddedLabel + paddedVal;
+          }
+
+          var formattedParts = itemsToFormat.map(function(item) {
+              var formattedStr = formatWithCrDr(item.amount);
+              return formatAmountLine(item.label, formattedStr);
+          });
+
+          var footerLine = formatAmountLine("Total Amount", totalFormattedVal);
+          var header = ipoName + " - " + groupName;
+          var monospacedBody = "```\n" + (formattedParts.length > 0 ? formattedParts.join("\n") + "\n" : "") + footerLine + "\n```";
+          var textToCopy = header + "\n" + monospacedBody;
+
+          function fallbackCopy(text) {
+              var $temp = $("<textarea>");
+              $("body").append($temp);
+              $temp.val(text).select();
+              try {
+                  document.execCommand("copy");
+              } catch (err) {
+                  console.error('Fallback copy failed', err);
+              }
+              $temp.remove();
+              flashCell();
+          }
+
+          function flashCell() {
+              if (window.getSelection) {
+                  window.getSelection().removeAllRanges();
+              }
+              flashCopied($cell[0]);
+          }
+
+          if (navigator.clipboard && window.isSecureContext) {
+              navigator.clipboard.writeText(textToCopy).then(function() {
+                  flashCell();
+              }).catch(function(err) {
+                  fallbackCopy(textToCopy);
+              });
+          } else {
+              fallbackCopy(textToCopy);
+          }
+      });
+    });
+
 </script>
+{% include 'partials/count_allotment_tooltip.html' %}
 
 <script src="{% static 'DataTables/js/jquery-3.7.0.js' %}"></script>
 <script src="{% static 'DataTables/js/jquery.dataTables.min.js' %}"></script>

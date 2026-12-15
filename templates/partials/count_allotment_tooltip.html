@@ -1,0 +1,1001 @@
+{% comment %}Hover cards of the count and allotted cells: included by Status.html and group_billing_details.html (needs jQuery).{% endcomment %}
+<style>
+/* Custom Allotment Breakdown Tooltip */
+    .alloted-breakdown-cell {
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+    }
+    .alloted-breakdown-cell:hover {
+        background-color: #e9ecef !important;
+    }
+    .custom-allot-tooltip {
+        position: fixed;
+        z-index: 999999;
+        pointer-events: none;
+        opacity: 0;
+        visibility: hidden;
+        transform: translateY(4px);
+        transition: opacity 0.16s ease, transform 0.16s ease;
+        filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.28));
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    .custom-allot-tooltip.visible {
+        pointer-events: auto;
+        opacity: 1;
+        visibility: visible;
+        transform: translateY(0);
+    }
+    .cat-card {
+        background: #212529;
+        color: #ffffff;
+        border-radius: 6px;
+        padding: 10px 14px;
+        min-width: 290px;
+        max-width: 380px;
+        border: 1px solid #495057;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+    }
+    .cat-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+        padding-bottom: 5px;
+        margin-bottom: 8px;
+    }
+    .cat-badge {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: #ffffff;
+    }
+    .cat-type {
+        font-size: 11px;
+        font-weight: 600;
+        color: #adb5bd;
+        background: #343a40;
+        padding: 1px 6px;
+        border-radius: 4px;
+        border: 1px solid #495057;
+    }
+    table.cat-summary-table {
+        width: 100% !important;
+        border-collapse: collapse !important;
+        border-spacing: 0 !important;
+        border: none !important;
+        background: transparent !important;
+        margin: 0 0 6px 0 !important;
+        font-size: 11.5px !important;
+        font-variant-numeric: tabular-nums !important;
+    }
+    table.cat-summary-table tr,
+    table.cat-summary-table th,
+    table.cat-summary-table td {
+        background: transparent !important;
+        background-color: transparent !important;
+        border: none !important;
+        position: static !important;
+        box-shadow: none !important;
+    }
+    table.cat-summary-table thead th {
+        color: #868e96 !important;
+        font-size: 10px !important;
+        font-weight: 700 !important;
+        text-transform: uppercase !important;
+        letter-spacing: 0.5px !important;
+        text-align: center !important;
+        padding: 2px 6px 4px 6px !important;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+        background-color: transparent !important;
+    }
+    table.cat-summary-table thead th:first-child {
+        text-align: left !important;
+        padding-left: 0 !important;
+    }
+    table.cat-summary-table td {
+        padding: 3px 6px !important;
+        text-align: center !important;
+        font-weight: 600 !important;
+        color: #f8f9fa !important;
+    }
+    table.cat-summary-table td.cat-row-label {
+        text-align: left !important;
+        padding-left: 0 !important;
+        color: #adb5bd !important;
+        font-weight: 500 !important;
+        font-size: 11px !important;
+    }
+    table.cat-summary-table .cat-col-net {
+        text-align: center !important;
+        font-weight: 700 !important;
+        border-left: 1px solid rgba(255, 255, 255, 0.12) !important;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
+    }
+    .cat-divider {
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+        margin: 6px 0;
+    }
+    .cat-section-title {
+        font-size: 10.5px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        color: #0dcaf0;
+        margin-bottom: 4px;
+    }
+    .cat-breakdown-list {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        font-size: 11.5px;
+    }
+    .cat-breakdown-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-variant-numeric: tabular-nums;
+        color: #dee2e6;
+    }
+    .cat-breakdown-apps {
+        font-weight: 600;
+        color: #ffffff;
+    }
+    .cat-breakdown-tot {
+        font-weight: 700;
+        color: #20c997;
+    }
+    .cat-breakdown-total-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-variant-numeric: tabular-nums;
+        border-top: 1px dashed rgba(255, 255, 255, 0.25);
+        margin-top: 3px;
+        padding-top: 4px;
+        font-weight: 700;
+        color: #ffffff;
+    }
+    .cat-breakdown-total-label {
+        font-weight: 700;
+        color: #e9ecef;
+    }
+    .cat-arrow {
+        position: absolute;
+        width: 0;
+        height: 0;
+        border-left: 6px solid transparent;
+        border-right: 6px solid transparent;
+        border-top: 6px solid #212529;
+        bottom: -6px;
+        left: 50%;
+        transform: translateX(-50%);
+    }
+    .custom-allot-tooltip.cat-bottom .cat-arrow {
+        border-top: none;
+        border-bottom: 6px solid #212529;
+        top: -6px;
+        bottom: auto;
+    }
+
+    /* Clean, Simple Count & Remarks Tooltip */
+    .count-remark-cell {
+        cursor: pointer;
+    }
+    .custom-count-tooltip {
+        position: fixed;
+        z-index: 999999;
+        pointer-events: none;
+        opacity: 0;
+        visibility: hidden;
+        transform: translateY(3px);
+        transition: opacity 0.14s ease, transform 0.14s ease;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    .custom-count-tooltip.visible {
+        pointer-events: auto;
+        opacity: 1;
+        visibility: visible;
+        transform: translateY(0);
+    }
+    .count-tip-card {
+        background: #1f2429;
+        color: #e6edf3;
+        border-radius: 6px;
+        padding: 8px 12px;
+        min-width: 240px;
+        max-width: 360px;
+        border: 1px solid #3d444d;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        font-size: 12px;
+    }
+    .count-tip-header-simple {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-bottom: 6px;
+        margin-bottom: 6px;
+        border-bottom: 1px solid #30363d;
+        font-size: 11px;
+    }
+    .count-tip-counts-simple {
+        display: flex;
+        gap: 12px;
+        font-weight: 600;
+        font-size: 12px;
+    }
+    .count-tip-counts-simple .buy-val {
+        color: #3fb950;
+    }
+    .count-tip-counts-simple .sell-val {
+        color: #f85149;
+    }
+    .count-tip-inv-tag {
+        /* the same pill as the investor label of the allotment card (.cat-type) */
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        color: #adb5bd;
+        background: #343a40;
+        padding: 1px 6px;
+        border-radius: 4px;
+        border: 1px solid #495057;
+    }
+    .count-tip-remarks-list {
+        /* three columns shared by every row: quantity | remark | average, so each column lines up */
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr) max-content;
+        column-gap: 10px;
+        row-gap: 6px;
+        align-items: baseline;
+    }
+    .count-tip-remark-row {
+        display: contents;
+        line-height: 1.4;
+        font-size: 12px;
+    }
+    .count-tip-remark-row .count-tip-remark-qty {
+        /* the column is as wide as the widest pill and every pill fills it, text centred */
+        justify-self: stretch;
+        text-align: center;
+    }
+    .count-tip-remark-qty {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 4px;
+        white-space: nowrap;
+        letter-spacing: 0.2px;
+    }
+    .count-tip-remark-qty.buy {
+        background: rgba(63, 185, 80, 0.15);
+        color: #3fb950;
+        border: 1px solid rgba(63, 185, 80, 0.3);
+    }
+    .count-tip-remark-qty.sell {
+        background: rgba(248, 81, 73, 0.15);
+        color: #f85149;
+        border: 1px solid rgba(248, 81, 73, 0.3);
+    }
+    .count-tip-no-remark {
+        grid-column: 1 / -1;
+        color: #8b949e;
+        font-size: 13px;
+        text-align: center;
+        padding: 2px 0 0 0;
+        letter-spacing: 1px;
+    }
+    .count-tip-remark-msg {
+        color: #f0f6fc;
+        word-break: break-word;
+    }
+    .count-tip-arrow {
+        position: absolute;
+        width: 0;
+        height: 0;
+        border-left: 5px solid transparent;
+        border-right: 5px solid transparent;
+        border-top: 5px solid #1f2429;
+        bottom: -5px;
+        left: 50%;
+        transform: translateX(-50%);
+    }
+    .custom-count-tooltip.cat-bottom .count-tip-arrow {
+        border-top: none;
+        border-bottom: 5px solid #1f2429;
+        top: -5px;
+        bottom: auto;
+    }
+    .count-tip-card, .cat-card {
+        max-height: 70vh;
+        overflow-y: auto;
+    }
+    .count-tip-copy {
+        margin-left: 6px;
+        background: #343a40;
+        color: #adb5bd;
+        border: 1px solid #495057;
+        border-radius: 4px;
+        padding: 1px 7px;
+        font-size: 11px;
+        cursor: pointer;
+    }
+    .count-tip-copy:hover { background: #007bff; border-color: #007bff; color: #fff; }
+    .count-tip-copy.copied { background: #28a745; border-color: #28a745; color: #fff; }
+    .count-tip-total-line {
+        grid-column: 1 / -1;
+        border-top: 1px dashed rgba(255, 255, 255, 0.25);
+    }
+    .count-tip-total-row .count-tip-remark-msg { font-weight: 700; }
+    .count-tip-total-row .count-tip-remark-avg { color: #e6edf3; }
+    .count-tip-remark-avg {
+        justify-self: end;
+        text-align: right;
+        color: #8b949e;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+    }
+</style>
+<script>
+/* Hover cards (Status and Positions pages): the count cells show BUY / SELL and the remarks with their average rate, the
+   allotted cells show apps, shares and the "apps x shares" breakdown. The cells carry the data (data-count-info / data-allot-info). */
+/* Switch: set to true to put the small "ipoutility.in" mark in the bottom right corner of the copied card picture. */
+window.COUNT_PICTURE_WATERMARK = false;
+
+$(function() {
+      /* The native browser titles of a cell (and of the link inside it) would cover the card: take them off while it shows. */
+      function hideNativeTitles(td) {
+          $(td).find('[title]').addBack('[title]').each(function() {
+              $(this).attr('data-cached-title', $(this).attr('title')).removeAttr('title');
+          });
+      }
+      function showNativeTitles(td) {
+          $(td).find('[data-cached-title]').addBack('[data-cached-title]').each(function() {
+              $(this).attr('title', $(this).attr('data-cached-title')).removeAttr('data-cached-title');
+          });
+      }
+
+      /* =========================================================
+         CUSTOM ALLOTMENT BREAKDOWN TOOLTIP
+         ========================================================= */
+      var $allotTooltip = $('#custom-allot-tooltip');
+      if (!$allotTooltip.length) {
+          $allotTooltip = $('<div id="custom-allot-tooltip" class="custom-allot-tooltip" aria-hidden="true">' +
+              '<div class="cat-card">' +
+                  '<div class="cat-header">' +
+                      '<span class="cat-badge" id="cat-header-title">ALLOTMENT DETAILS</span>' +
+                      '<span><span class="cat-type" id="cat-header-type"></span>' +
+                          '<button type="button" class="count-tip-copy" id="allot-tip-copy" title="Copy all details as a picture" aria-label="Copy all details as a picture"><i class="fa fa-copy"></i></button></span>' +
+                  '</div>' +
+                  '<div id="cat-summary-table-container"></div>' +
+                  '<div id="cat-breakdown-container"></div>' +
+              '</div>' +
+              '<div class="cat-arrow"></div>' +
+          '</div>').appendTo('body');
+      }
+
+      var activeHoveredAllotCell = null;
+
+      function renderAllotTooltip(cellData) {
+          var cat = cellData.category || 'Kostak';
+          var inv = cellData.investor || 'RETAIL';
+          var buyLots = cellData.buy_lots || '0';
+          var sellLots = cellData.sell_lots || '0';
+          var buyShares = cellData.buy_shares || '0';
+          var sellShares = cellData.sell_shares || '0';
+
+          var lotPrefix = cat === 'Kostak' ? 'K' : 'S';
+          $('#cat-header-title').text(cat.toUpperCase() + ' ALLOTMENT');
+          $('#cat-header-type').text(inv);
+
+          var numBuyLots = parseFloat(buyLots) || 0;
+          var numSellLots = parseFloat(sellLots) || 0;
+          var netLots = numBuyLots - numSellLots;
+
+          var numBuyShares = parseFloat(buyShares) || 0;
+          var numSellShares = parseFloat(sellShares) || 0;
+          var netShares = numBuyShares - numSellShares;
+
+          var netLotsColor = netLots >= 0 ? '#20c997' : '#f87171';
+          var netSharesColor = netShares >= 0 ? '#20c997' : '#f87171';
+
+          var summaryTableHtml = 
+              '<table class="cat-summary-table">' +
+                  '<thead>' +
+                      '<tr>' +
+                          '<th></th>' +
+                          '<th>BUY</th>' +
+                          '<th>SELL</th>' +
+                          '<th class="cat-col-net">NET</th>' +
+                      '</tr>' +
+                  '</thead>' +
+                  '<tbody>' +
+                      '<tr>' +
+                          '<td class="cat-row-label">Apps (' + lotPrefix + ')</td>' +
+                          '<td>' + Number(buyLots).toLocaleString('en-IN') + '</td>' +
+                          '<td>' + Number(sellLots).toLocaleString('en-IN') + '</td>' +
+                          '<td class="cat-col-net" style="color:' + netLotsColor + ';">' + Number(netLots).toLocaleString('en-IN') + '</td>' +
+                      '</tr>' +
+                      '<tr>' +
+                          '<td class="cat-row-label">Shares</td>' +
+                          '<td>' + Number(buyShares).toLocaleString('en-IN') + '</td>' +
+                          '<td>' + Number(sellShares).toLocaleString('en-IN') + '</td>' +
+                          '<td class="cat-col-net" style="color:' + netSharesColor + ';">' + Number(netShares).toLocaleString('en-IN') + '</td>' +
+                      '</tr>' +
+                  '</tbody>' +
+              '</table>';
+
+          $('#cat-summary-table-container').html(summaryTableHtml);
+
+          var $breakdown = $('#cat-breakdown-container').empty();
+          var buyItems = cellData.buy_breakdown || [];
+          var sellItems = cellData.sell_breakdown || [];
+
+          if (buyItems.length > 0) {
+              $breakdown.append('<div class="cat-divider"></div>');
+              $breakdown.append('<div class="cat-section-title">BUY Shares Breakdown</div>');
+              var $bList = $('<div class="cat-breakdown-list"></div>');
+              var totalBuyApps = 0;
+              var totalBuySh = 0;
+              buyItems.forEach(function(item) {
+                  totalBuyApps += Number(item.apps) || 0;
+                  totalBuySh += Number(item.tot) || 0;
+                  var appLabel = item.apps + ' app' + (item.apps > 1 ? 's' : '');
+                  $bList.append(
+                      '<div class="cat-breakdown-row">' +
+                          '<span><span class="cat-breakdown-apps">' + appLabel + '</span> × ' + Number(item.qty).toLocaleString('en-IN') + ' sh</span>' +
+                          '<span class="cat-breakdown-tot">= ' + Number(item.tot).toLocaleString('en-IN') + ' sh</span>' +
+                      '</div>'
+                  );
+              });
+              $bList.append(
+                  '<div class="cat-breakdown-total-row">' +
+                      '<span><span class="cat-breakdown-total-label">Total:</span> ' + totalBuyApps.toLocaleString('en-IN') + ' app' + (totalBuyApps > 1 ? 's' : '') + '</span>' +
+                      '<span class="cat-breakdown-tot">= ' + totalBuySh.toLocaleString('en-IN') + ' sh</span>' +
+                  '</div>'
+              );
+              $breakdown.append($bList);
+          }
+
+          if (sellItems.length > 0) {
+              $breakdown.append('<div class="cat-divider"></div>');
+              $breakdown.append('<div class="cat-section-title" style="color:#f87171;">SELL Shares Breakdown</div>');
+              var $sList = $('<div class="cat-breakdown-list"></div>');
+              var totalSellApps = 0;
+              var totalSellSh = 0;
+              sellItems.forEach(function(item) {
+                  totalSellApps += Number(item.apps) || 0;
+                  totalSellSh += Number(item.tot) || 0;
+                  var appLabel = item.apps + ' app' + (item.apps > 1 ? 's' : '');
+                  $sList.append(
+                      '<div class="cat-breakdown-row">' +
+                          '<span><span class="cat-breakdown-apps">' + appLabel + '</span> × ' + Number(item.qty).toLocaleString('en-IN') + ' sh</span>' +
+                          '<span class="cat-breakdown-tot" style="color:#f87171;">= ' + Number(item.tot).toLocaleString('en-IN') + ' sh</span>' +
+                      '</div>'
+                  );
+              });
+              $sList.append(
+                  '<div class="cat-breakdown-total-row">' +
+                      '<span><span class="cat-breakdown-total-label">Total:</span> ' + totalSellApps.toLocaleString('en-IN') + ' app' + (totalSellApps > 1 ? 's' : '') + '</span>' +
+                      '<span class="cat-breakdown-tot" style="color:#f87171;">= ' + totalSellSh.toLocaleString('en-IN') + ' sh</span>' +
+                  '</div>'
+              );
+              $breakdown.append($sList);
+          }
+      }
+
+      function positionAllotTooltip(td, clientX) {
+          if (!td || !document.body.contains(td)) {
+              hideAllotTooltip();
+              return;
+          }
+
+          var rawInfo = $(td).attr('data-allot-info');
+          if (!rawInfo) {
+              hideAllotTooltip();
+              return;
+          }
+
+          var cellData = {};
+          try {
+              cellData = JSON.parse(rawInfo);
+          } catch(e) {
+              return;
+          }
+
+          renderAllotTooltip(cellData);
+
+          var rect = td.getBoundingClientRect();
+          if (rect.bottom <= 0 || rect.top >= window.innerHeight) {
+              hideAllotTooltip();
+              return;
+          }
+
+          var tooltipWidth = $allotTooltip.outerWidth() || 300;
+          var tooltipHeight = $allotTooltip.outerHeight() || 160;
+
+          var top;
+          var isBottom = false;
+          if (rect.top - tooltipHeight - 12 < 0) {
+              top = rect.bottom + 8;
+              isBottom = true;
+          } else {
+              top = rect.top - tooltipHeight - 8;
+              isBottom = false;
+          }
+
+          var left = clientX ? (clientX - (tooltipWidth / 2)) : (rect.left + (rect.width / 2) - (tooltipWidth / 2));
+          var maxLeft = window.innerWidth - tooltipWidth - 12;
+          left = Math.max(12, Math.min(left, maxLeft));
+
+          var arrowOffset = clientX ? (clientX - left) : (tooltipWidth / 2);
+          arrowOffset = Math.max(16, Math.min(arrowOffset, tooltipWidth - 16));
+          $allotTooltip.find('.cat-arrow').css('left', arrowOffset + 'px');
+
+          if (isBottom) {
+              $allotTooltip.addClass('cat-bottom');
+          } else {
+              $allotTooltip.removeClass('cat-bottom');
+          }
+
+          $allotTooltip.css({
+              top: top + 'px',
+              left: left + 'px'
+          }).addClass('visible');
+      }
+
+      function hideAllotTooltip() {
+          if ($allotTooltip && $allotTooltip.length) {
+              $allotTooltip.removeClass('visible');
+          }
+      }
+
+      $(document).on('mouseenter', 'td.alloted-breakdown-cell', function(e) {
+          closeCardNow('count');
+          clearTimeout(allotHideTimer);
+          if (activeHoveredAllotCell && activeHoveredAllotCell !== this) {
+              showNativeTitles(activeHoveredAllotCell);
+          }
+          activeHoveredAllotCell = this;
+          // Temporarily disable standard bootstrap tooltip title to prevent overlapping
+          hideNativeTitles(this);
+          positionAllotTooltip(this);       // centred on the cell, the arrow points at its middle (the cursor can be anywhere in it)
+      });
+
+      // leaving the cell hides the card after a moment, so the cursor can move onto the card; staying on the card keeps it
+      // only one card at a time: opening one closes the other at once (not after the delay)
+      function closeCardNow(kind) {
+          if (kind === 'allot') {
+              clearTimeout(allotHideTimer);
+              if (activeHoveredAllotCell) { showNativeTitles(activeHoveredAllotCell); activeHoveredAllotCell = null; }
+              hideAllotTooltip();
+          } else {
+              clearTimeout(countHideTimer);
+              if (activeHoveredCountCell) { showNativeTitles(activeHoveredCountCell); activeHoveredCountCell = null; }
+              hideCountTooltip();
+          }
+      }
+      var allotHideTimer = null;
+      function leaveAllotCard() {
+          clearTimeout(allotHideTimer);
+          allotHideTimer = setTimeout(function() {
+              if (activeHoveredAllotCell) {
+                  showNativeTitles(activeHoveredAllotCell);
+                  activeHoveredAllotCell = null;
+              }
+              hideAllotTooltip();
+          }, 200);
+      }
+      $(document).on('mouseleave', 'td.alloted-breakdown-cell', leaveAllotCard);
+      $(document).on('mouseenter', '#custom-allot-tooltip', function() { clearTimeout(allotHideTimer); });
+      $(document).on('mouseleave', '#custom-allot-tooltip', leaveAllotCard);
+
+      $(window).add('.dataTables_scrollBody, .my-custom-scrollbar').on('scroll', function() {
+          if (activeHoveredAllotCell) {
+              positionAllotTooltip(activeHoveredAllotCell);
+          }
+      });
+
+      /* =========================================================
+         CUSTOM ORDER COUNT & REMARKS TOOLTIP (SIMPLE & CLEAN)
+         ========================================================= */
+      var $countTooltip = $('#custom-count-tooltip');
+      if (!$countTooltip.length) {
+          $countTooltip = $('<div id="custom-count-tooltip" class="custom-count-tooltip" aria-hidden="true">' +
+              '<div class="count-tip-card">' +
+                  '<div class="count-tip-header-simple">' +
+                      '<div class="count-tip-counts-simple">' +
+                          '<span>BUY: <span id="count-tip-buy-qty" class="buy-val">0</span></span>' +
+                          '<span>SELL: <span id="count-tip-sell-qty" class="sell-val">0</span></span>' +
+                      '</div>' +
+                      '<span><span class="count-tip-inv-tag" id="count-tip-inv"></span>' +
+                          '<button type="button" class="count-tip-copy" id="count-tip-copy" title="Copy all details as a picture" aria-label="Copy all details as a picture"><i class="fa fa-copy"></i></button></span>' +
+                  '</div>' +
+                  '<div id="count-tip-remarks-container" class="count-tip-remarks-list"></div>' +
+              '</div>' +
+              '<div class="count-tip-arrow"></div>' +
+          '</div>').appendTo('body');
+      }
+
+      var activeHoveredCountCell = null;
+      var countTipLines = [];         // what the card shows, for its copy button
+
+      function averageText(amount, qty) {
+          return qty && amount ? '@ ' + Number((amount / qty).toFixed(4)).toLocaleString('en-IN', {maximumFractionDigits: 4}) : '';
+      }
+
+      function renderCountTooltip(cellData) {
+          countTipLines = [];
+          var inv = cellData.investor || '';
+          var buyQty = cellData.buy_qty || '0';
+          var sellQty = cellData.sell_qty || '0';
+          var remarks = cellData.remarks || [];
+
+          $('#count-tip-inv').text(inv);
+          $('#count-tip-buy-qty').text(Number(buyQty).toLocaleString('en-IN'));
+          $('#count-tip-sell-qty').text(Number(sellQty).toLocaleString('en-IN'));
+
+          var $remContainer = $('#count-tip-remarks-container').empty();
+          if (remarks.length > 0) {
+              // Group and sum remarks by (type, remark text) to ensure total aggregation
+              var aggregated = {};
+              var orderKeys = [];
+              remarks.forEach(function(r) {
+                  var ordType = (r.type || 'BUY').toUpperCase();
+                  var rem = (r.remark || '').trim();
+                  var key = ordType + '|||' + rem;
+                  if (!aggregated[key]) {
+                      aggregated[key] = {
+                          type: ordType,
+                          remark: rem,
+                          qty: 0,
+                          amount: 0
+                      };
+                      orderKeys.push(key);
+                  }
+                  aggregated[key].qty += (Number(r.qty) || 0);
+                  aggregated[key].amount += (Number(r.amount) || 0);
+              });
+
+              // Separate BUY and SELL so all BUY are at the top and all SELL are at the bottom
+              var buyRows = [];
+              var sellRows = [];
+              orderKeys.forEach(function(k) {
+                  var item = aggregated[k];
+                  if (item.type === 'BUY') {
+                      buyRows.push(item);
+                  } else {
+                      sellRows.push(item);
+                  }
+              });
+
+              // ascending by remark inside BUY and inside SELL (no remark "-" first, numbers by value: 3cr before 10cr)
+              var byRemark = function(a, b) { return a.remark.localeCompare(b.remark, undefined, {numeric: true, sensitivity: 'base'}); };
+              buyRows.sort(byRemark);
+              sellRows.sort(byRemark);
+
+              function addRow(type, qty, text, average, extraClass) {
+                  $remContainer.append(
+                      '<div class="count-tip-remark-row' + extraClass + '">' +
+                          '<span class="count-tip-remark-qty ' + type.toLowerCase() + '">' + qty.toLocaleString('en-IN') + ' qty</span>' +
+                          '<span class="count-tip-remark-msg">' + $('<div>').text(text).html() + '</span>' +
+                          '<span class="count-tip-remark-avg"' + (average ? ' title="Average rate (Subject To: per application / lot size)"' : '') + '>' + average + '</span>' +
+                      '</div>');
+              }
+
+              // each side: its remarks, then its total quantity and average rate
+              [['BUY', buyRows], ['SELL', sellRows]].forEach(function(side) {
+                  var type = side[0], rows = side[1];
+                  if (!rows.length) return;
+                  var qty = 0, amount = 0;
+                  var lines = rows.map(function(r) {
+                      qty += r.qty;
+                      amount += r.amount;
+                      var average = averageText(r.amount, r.qty);
+                      addRow(type, r.qty, r.remark, average, '');
+                      return [r.qty.toLocaleString('en-IN'), average, r.remark];
+                  });
+                  $remContainer.append('<div class="count-tip-total-line"></div>');
+                  addRow(type, qty, 'Total', averageText(amount, qty), ' count-tip-total-row');
+                  lines.push([qty.toLocaleString('en-IN'), averageText(amount, qty), 'Total']);
+                  countTipLines.push([type, lines]);
+              });
+          } else {
+              $remContainer.append('<div class="count-tip-no-remark">-</div>');
+          }
+      }
+
+      function positionCountTooltip(td, clientX) {
+          if (!td || !document.body.contains(td)) {
+              hideCountTooltip();
+              return;
+          }
+
+          var rawInfo = $(td).attr('data-count-info');
+          if (!rawInfo) {
+              hideCountTooltip();
+              return;
+          }
+
+          var cellData = {};
+          try {
+              cellData = JSON.parse(rawInfo);
+          } catch(e) {
+              return;
+          }
+
+          renderCountTooltip(cellData);
+
+          var rect = td.getBoundingClientRect();
+          if (rect.bottom <= 0 || rect.top >= window.innerHeight) {
+              hideCountTooltip();
+              return;
+          }
+
+          var tooltipWidth = $countTooltip.outerWidth() || 300;
+          var tooltipHeight = $countTooltip.outerHeight() || 140;
+
+          var top;
+          var isBottom = false;
+          if (rect.top - tooltipHeight - 12 < 0) {
+              top = rect.bottom + 8;
+              isBottom = true;
+          } else {
+              top = rect.top - tooltipHeight - 8;
+              isBottom = false;
+          }
+
+          var left = clientX ? (clientX - (tooltipWidth / 2)) : (rect.left + (rect.width / 2) - (tooltipWidth / 2));
+          var maxLeft = window.innerWidth - tooltipWidth - 12;
+          left = Math.max(12, Math.min(left, maxLeft));
+
+          var arrowOffset = clientX ? (clientX - left) : (tooltipWidth / 2);
+          arrowOffset = Math.max(16, Math.min(arrowOffset, tooltipWidth - 16));
+          $countTooltip.find('.count-tip-arrow').css('left', arrowOffset + 'px');
+
+          if (isBottom) {
+              $countTooltip.addClass('cat-bottom');
+          } else {
+              $countTooltip.removeClass('cat-bottom');
+          }
+
+          $countTooltip.css({
+              top: top + 'px',
+              left: left + 'px'
+          }).addClass('visible');
+      }
+
+      // the card as a picture, under the IPO, group, category and investor it belongs to: a table reads the same on a
+      // phone and on a PC, where the columns of a text message break on the narrow screen
+      function cardTitle(td) {
+          var $row = $(td).closest('tr');
+          // a Positions row is one IPO of a group; a Status row is one group of the page's IPO
+          var ipoName = $row.data('ipo-name') || document.title.split('-')[0].trim();
+          var groupName = $row.find('[data-group]').data('group') ||
+              ($row.find('th:eq(1)').length ? $row.find('th:eq(1)') : $row.find('td:eq(1)')).text().trim();
+          return String(ipoName + ' - ' + groupName);
+      }
+
+      function countTipPicture(td) {
+          var cellData = JSON.parse($(td).attr('data-count-info'));
+          var title = cardTitle(td), subtitle = cellData.category + ' ' + cellData.investor;
+
+          var canvas = document.createElement('canvas'), context = canvas.getContext('2d');
+          var font = function(size, bold) { return (bold ? 'bold ' : '') + size + 'px Arial, sans-serif'; };
+          var widthOf = function(text, size, bold) { context.font = font(size, bold); return context.measureText(text).width; };
+          var widest = function(texts) { return Math.ceil(Math.max.apply(null, texts.map(function(text) { return widthOf(text, 16, true); }))); };
+          var allLines = [].concat.apply([], countTipLines.map(function(side) { return side[1]; }));
+          var margin = 12, pad = 12, gap = 28, lineHeight = 20, rowPad = 5;
+          var qtyWidth = widest(['Qty'].concat(allLines.map(function(line) { return line[0]; })));
+          var rateWidth = widest(['Avg Rate'].concat(allLines.map(function(line) { return line[1].replace('@ ', ''); })));
+          var numbers = gap + qtyWidth + gap + rateWidth;
+          // as wide as its longest remark or heading, so that no large blank is left beside the figures
+          var inner = Math.ceil(Math.max(340, widthOf(title, 18, true) + 2 * pad,
+              Math.min(300, widest(allLines.map(function(line) { return line[2]; }))) + numbers + 2 * pad));
+          var width = inner + 2 * margin, left = margin + pad, right = margin + inner - pad;
+          var qtyRight = right - rateWidth - gap, remarkWidth = inner - 2 * pad - numbers;
+
+          // a long remark goes on in the lines below it, a word longer than the column is cut where it must be
+          function wrap(text, bold) {
+              var lines = [''];
+              String(text).split(/\s+/).forEach(function(word) {
+                  var last = lines.length - 1, joined = lines[last] ? lines[last] + ' ' + word : word;
+                  if (widthOf(joined, 16, bold) <= remarkWidth) { lines[last] = joined; return; }
+                  if (lines[last]) lines.push('');
+                  Array.from(word).forEach(function(letter) {
+                      var i = lines.length - 1;
+                      if (lines[i] && widthOf(lines[i] + letter, 16, bold) > remarkWidth) lines.push(letter);
+                      else lines[i] += letter;
+                  });
+              });
+              return lines;
+          }
+
+          var steps = [], y = margin;
+          function write(text, x, top, size, bold, colour, align) {
+              steps.push(function() {
+                  context.font = font(size, bold);
+                  context.fillStyle = colour;
+                  context.textAlign = align || 'left';
+                  context.fillText(text, x, top);
+              });
+          }
+          function rule(top, colour) {
+              steps.push(function() { context.fillStyle = colour; context.fillRect(margin + pad, top, inner - 2 * pad, 1); });
+          }
+
+          // plain: black on white, a line under the column names and one over the total
+          write(title, left, y + 6, 18, true, '#000000'); y += 30;
+          write(subtitle, left, y, 14, false, '#666666'); y += 28;
+          countTipLines.forEach(function(side, n) {
+              if (n) y += 14;
+              write(side[0], left, y + 2, 16, true, '#000000');
+              write('Qty', qtyRight, y + 4, 13, false, '#666666', 'right');
+              write('Avg Rate', right, y + 4, 13, false, '#666666', 'right');
+              y += 26;
+              rule(y, '#000000');
+              y += 4;
+              side[1].forEach(function(line, i) {
+                  var total = i === side[1].length - 1;
+                  var parts = wrap(total ? 'Total' : line[2], total);
+                  var height = parts.length * lineHeight + 2 * rowPad;
+                  if (total) rule(y, '#000000');
+                  parts.forEach(function(part, k) {
+                      write(part, left, y + rowPad + k * lineHeight, 16, total, '#000000');
+                  });
+                  write(line[0], qtyRight, y + rowPad, 16, total, '#000000', 'right');
+                  write(line[1].replace('@ ', ''), right, y + rowPad, 16, total, '#000000', 'right');
+                  y += height;
+              });
+          });
+
+          return finishPicture(canvas, context, steps, y, width, right, margin, title + ' - ' + subtitle);
+      }
+
+      // the site's name (when COUNT_PICTURE_WATERMARK is on), then the canvas is sized and everything is drawn
+      function finishPicture(canvas, context, steps, y, width, right, margin, name) {
+          if (window.COUNT_PICTURE_WATERMARK) {
+              y += 10;
+              // small, in the navbar's orange, italic serif (fonts every device has)
+              steps.push((function(top) { return function() {
+                  context.font = 'italic bold 12px Georgia, "Times New Roman", serif';
+                  context.fillStyle = '#ffa500';
+                  context.textAlign = 'right';
+                  context.fillText('ipoutility.in', right, top);
+              }; })(y));
+              y += 16;
+          }
+          var scale = 2, height = y + margin;        // twice the size: sharp on a phone
+          canvas.width = width * scale;
+          canvas.height = height * scale;
+          context.scale(scale, scale);
+          context.fillStyle = '#ffffff';
+          context.fillRect(0, 0, width, height);
+          context.textBaseline = 'top';
+          steps.forEach(function(step) { step(); });
+          return {canvas: canvas, name: name};
+      }
+
+      // the allotment card as a picture: the Apps / Shares table, then the BUY and SELL "apps x shares" lists
+      function allotTipPicture(td) {
+          var cellData = JSON.parse($(td).attr('data-allot-info'));
+          var title = cardTitle(td), subtitle = (cellData.category || 'Kostak') + ' ' + (cellData.investor || 'RETAIL');
+          var prefix = (cellData.category || 'Kostak') === 'Kostak' ? 'K' : 'S';
+          var fmt = function(n) { return Number(n).toLocaleString('en-IN'); };
+          var canvas = document.createElement('canvas'), context = canvas.getContext('2d');
+          var font = function(size, bold) { return (bold ? 'bold ' : '') + size + 'px Arial, sans-serif'; };
+          var margin = 12, pad = 12, inner = 340, width = inner + 2 * margin;
+          var left = margin + pad, right = margin + inner - pad;
+          var steps = [], y = margin;
+          function write(text, x, top, size, bold, colour, align) {
+              steps.push(function() {
+                  context.font = font(size, bold); context.fillStyle = colour;
+                  context.textAlign = align || 'left'; context.fillText(text, x, top);
+              });
+          }
+          function rule(top) { steps.push(function() { context.fillStyle = '#000000'; context.fillRect(left, top, right - left, 1); }); }
+          var cols = [right - 150, right - 75, right];     // right edges of BUY, SELL, NET
+
+          write(title, left, y + 6, 18, true, '#000000'); y += 30;
+          write(subtitle, left, y, 14, false, '#666666'); y += 28;
+          ['BUY', 'SELL', 'NET'].forEach(function(name, i) { write(name, cols[i], y + 2, 13, false, '#666666', 'right'); });
+          y += 24; rule(y); y += 4;
+          [['Apps (' + prefix + ')', cellData.buy_lots, cellData.sell_lots], ['Shares', cellData.buy_shares, cellData.sell_shares]].forEach(function(row) {
+              var buy = parseFloat(row[1]) || 0, sell = parseFloat(row[2]) || 0;
+              write(row[0], left, y + 5, 16, false, '#000000');
+              [buy, sell, buy - sell].forEach(function(n, i) { write(fmt(n), cols[i], y + 5, 16, i === 2, '#000000', 'right'); });
+              y += 30;
+          });
+
+          [['BUY', cellData.buy_breakdown || []], ['SELL', cellData.sell_breakdown || []]].forEach(function(side) {
+              if (!side[1].length) return;
+              y += 10;
+              write(side[0] + ' Shares Breakdown', left, y, 16, true, '#000000'); y += 26;
+              rule(y); y += 4;
+              var apps = 0, shares = 0;
+              side[1].forEach(function(item) {
+                  apps += Number(item.apps) || 0; shares += Number(item.tot) || 0;
+                  write(item.apps + ' app' + (item.apps > 1 ? 's' : '') + ' × ' + fmt(item.qty) + ' sh', left, y + 5, 16, false, '#000000');
+                  write('= ' + fmt(item.tot) + ' sh', right, y + 5, 16, false, '#000000', 'right');
+                  y += 28;
+              });
+              rule(y);
+              write('Total: ' + fmt(apps) + ' app' + (apps > 1 ? 's' : ''), left, y + 5, 16, true, '#000000');
+              write('= ' + fmt(shares) + ' sh', right, y + 5, 16, true, '#000000', 'right');
+              y += 28;
+          });
+          return finishPicture(canvas, context, steps, y, width, right, margin, title + ' - ' + subtitle);
+      }
+
+      $(document).on('click', '#count-tip-copy, #allot-tip-copy', function(e) {
+          e.stopPropagation();
+          var forAllot = this.id === 'allot-tip-copy';
+          if (forAllot ? !activeHoveredAllotCell : (!activeHoveredCountCell || !countTipLines.length)) return;
+          var drawn = forAllot ? allotTipPicture(activeHoveredAllotCell) : countTipPicture(activeHoveredCountCell), button = this;
+          var picture = new Promise(function(resolve) { drawn.canvas.toBlob(resolve, 'image/png'); });
+          function done() {
+              $(button).addClass('copied');
+              setTimeout(function() { $(button).removeClass('copied'); }, 800);
+          }
+          // a browser that cannot put a picture on the clipboard (an http address) downloads it instead
+          function download() {
+              picture.then(function(blob) {
+                  var link = document.createElement('a');
+                  link.href = URL.createObjectURL(blob);
+                  link.download = drawn.name.replace(/[\\/:*?"<>|]/g, '_') + '.png';
+                  document.body.appendChild(link);
+                  link.click();
+                  link.remove();
+                  done();
+              });
+          }
+          if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
+              navigator.clipboard.write([new ClipboardItem({'image/png': picture})]).then(done).catch(download);
+          } else {
+              download();
+          }
+      });
+
+      function hideCountTooltip() {
+          if ($countTooltip && $countTooltip.length) {
+              $countTooltip.removeClass('visible');
+          }
+      }
+
+      $(document).on('mouseenter', 'td.count-remark-cell', function(e) {
+          closeCardNow('allot');
+          clearTimeout(countHideTimer);
+          if (activeHoveredCountCell && activeHoveredCountCell !== this) {
+              showNativeTitles(activeHoveredCountCell);
+          }
+          activeHoveredCountCell = this;
+          hideNativeTitles(this);
+          positionCountTooltip(this);       // centred on the cell, the arrow points at its middle (the cursor can be anywhere in it)
+      });
+
+      // leaving the cell hides the card after a moment, so the cursor can move onto the card; staying on the card keeps it
+      var countHideTimer = null;
+      function leaveCountCard() {
+          clearTimeout(countHideTimer);
+          countHideTimer = setTimeout(function() {
+              if (activeHoveredCountCell) {
+                  showNativeTitles(activeHoveredCountCell);
+                  activeHoveredCountCell = null;
+              }
+              hideCountTooltip();
+          }, 200);
+      }
+      $(document).on('mouseleave', 'td.count-remark-cell', leaveCountCard);
+      $(document).on('mouseenter', '#custom-count-tooltip', function() { clearTimeout(countHideTimer); });
+      $(document).on('mouseleave', '#custom-count-tooltip', leaveCountCard);
+
+      $(window).add('.dataTables_scrollBody, .my-custom-scrollbar').on('scroll', function() {
+          if (activeHoveredCountCell) {
+              positionCountTooltip(activeHoveredCountCell);
+          }
+      });
+});
+</script>

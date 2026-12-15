@@ -77,7 +77,7 @@
         <h3>Update IPO Details</h3>
         <div class="modal-body">
             <!-- <form method="POST" class="post-form" action="/update/{{employee.IPOName}}"> -->
-            <form action="/update/{{employee.id}}?page{{page_number}}" method="post" class="needs-validation" novalidate>
+            <form action="/update/{{employee.id}}?page={{page_number}}" method="post" class="needs-validation" novalidate>
                 {% csrf_token %}
                 <div>
 

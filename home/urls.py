@@ -1,24 +1,23 @@
 from django.contrib import admin
 from django.urls import path,include
 from home import views
-from django.conf import settings
-from django.shortcuts import redirect
-
-def chat_redirect(request):
-    if settings.DEBUG:
-        return redirect("http://localhost:5173/chat/")
-    # In production, Nginx catches /chat/ first, so this shouldn't be hit.
-    # But just in case, redirect to the production Nginx route.
-    return redirect("/chat/")
+from home import two_factor_views
+from home import allotment_checker_views
 
 urlpatterns = [
-    path('chat', chat_redirect),
-    path('chat/', chat_redirect),
-    path('', views.Home, name="home"),
+    # 2FA URLs
+    path('verify-2fa/', two_factor_views.verify_2fa, name='verify_2fa'),
+    path('verify-backup-code/', two_factor_views.verify_backup_code, name='verify_backup_code'),
+    path('setup-2fa/', two_factor_views.setup_2fa, name='setup_2fa'),
+    path('verify-password-for-2fa/', two_factor_views.verify_password_for_2fa, name='verify_password_for_2fa'),
+    path('disable-2fa/', two_factor_views.disable_2fa, name='disable_2fa'),
+    
+    path('', views.index, name="home"),
     path('indexforCustomer', views.indexforCustomer, name="homeforcustomer"),
     path('<str:IPOid>/<str:OrderType>/update_pann/<str:GrpName>/<str:OrderCategory>/<str:InvestorType>', views.Update_pann,name = "OrderDetail_update"),
     path('clear-selected-records/', views.ClearSelectedRecords, name='clear_selected_records'),
     path('ChangePassword', views.ChangePassword, name="ChangePassword"),
+    path('allotment-progress/<str:job>', views.allotment_progress, name='allotment_progress'),
     path('get-options/', views.get_options, name='get_options'),
     path('<str:IPOid>/get-rates/<str:Ordtyp>', views.get_rates_json, name='get_rates_json'),
     path('<str:IPOid>/<str:OrderType>/IPO_Allotment/<str:group>/<str:IPOType>/<str:InvestType>', views.IPO_Allotment),
@@ -61,6 +60,9 @@ urlpatterns = [
     path('<str:IPOid>/<str:OrderId>/UpdateOrder/<str:Grpf>/<str:OrCtf>/<str:InTyf>', views.UpdateOrder),
     path('trades/update_order/<str:OrderId>', views.GlobalUpdateOrder, name='global_update_order'),
     path('<str:IPOid>/<str:OrderId>/EditOrderRate/<str:GrpName>/<str:OrderCategory>/<str:InvestorType>', views.EditOrderRate),
+    path('<str:IPOid>/OrderDetail/<str:Ordtyp>/existing-pans', views.order_detail_existing_pans, name='order_detail_existing_pans'),
+    path('<str:IPOid>/OrderDetail/<str:Ordtyp>/pan-details', views.order_detail_pan_details, name='order_detail_pan_details'),
+    path('<str:IPOid>/OrderDetail/<str:Ordtyp>/pan-errors', views.order_detail_pan_errors, name='order_detail_pan_errors'),
     path('<str:IPOid>/OrderDetail/<str:Ordtyp>', views.OrderDetailFunction),
     path('<str:IPOid>/OrderDetail/<str:Ordtyp>/<str:GrpName>/<str:OrderCategory>/<str:InvestorType>', views.OrderDetailFunction),
     path('<str:IPOid>/OrderDetail/<str:Ordtyp>/<str:GrpName>/<str:OrderCategory>/<str:InvestorType>/<str:OrderDate>/<str:OrderTime>', views.OrderDetailFunction),
@@ -99,12 +101,23 @@ urlpatterns = [
     path('trades/Sample-Order', views.Sample_Order, name='Trades-Sample-Order'),
     path('trades/upload-csv', views.Order_upload, name='Trades-Order-upload'),
 
+    path('allotment-checker', allotment_checker_views.allotment_checker, name='allotment_checker'),
+    path('allotment-checker/quota', allotment_checker_views.allotment_checker_quota, name='allotment_checker_quota'),
+    path('allotment-checker/registrars', allotment_checker_views.allotment_checker_registrars, name='allotment_checker_registrars'),
+    path('allotment-checker/ipos', allotment_checker_views.allotment_checker_ipos, name='allotment_checker_ipos'),
+    path('allotment-checker/order-pans', allotment_checker_views.allotment_checker_order_pans, name='allotment_checker_order_pans'),
+    path('allotment-checker/check', allotment_checker_views.allotment_checker_check, name='allotment_checker_check'),
+
     path('BackUp',views.BackUp, name='BackUp'),
     path('<str:IPOid>/<str:OrderType>/upload-csv/<str:GrpName>/<str:OrderCategory>/<str:InvestorType>/<str:OrderDate>/<str:OrderTime>',views.OrderDetail_upload, name="OrderDetail_upload"),
     path('<str:IPOid>/<str:OrderType>/upload-csv/<str:GrpName>/<str:OrderCategory>/<str:InvestorType>/<str:OrderDate>/<str:OrderTime>/<str:Rate>',views.OrderDetail_upload, name="OrderDetail_upload"),
     path('<str:IPOid>/upload-csv/<str:Groupfilter>/<str:Ordercatagoryfilter>/<str:InvestorTypefilter>',views.Order_upload, name="Order_upload"),
+    path('upload-csv-progress/', views.order_upload_progress, name="order_upload_progress"),
     path('AddPayment', views.AddPayment, name="AddPayment"),
     path('login', views.loginUser, name="login"),
+    path('signup', views.signupUser, name="signup"),
+    path('verify-email-otp', views.verify_email_otp, name="verify_email_otp"),
+    path('resend-email-otp', views.resend_email_otp, name="resend_email_otp"),
     path('logout', views.logoutUser, name="logout"),
     path('<str:IPOid>/ShareBill',views.GroupBillShare ,name='GroupWiseBillShare'),
     path("accounting/", views.accounting_view, name="accounting"),
@@ -163,4 +176,5 @@ urlpatterns = [
     path('BulkDeleteIPO', views.BulkDeleteIPO, name='BulkDeleteIPO'),
     path('BulkDeleteClients', views.BulkDeleteClients, name='BulkDeleteClients'),
     path('generate-group-share-image/', views.generate_group_share_image, name='generate_group_share_image'),
+    path('privacy-policy/', views.privacy_policy, name='privacy_policy'),
 ]

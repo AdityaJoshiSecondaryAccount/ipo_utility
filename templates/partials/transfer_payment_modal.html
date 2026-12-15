@@ -299,6 +299,7 @@ $(function () {
     let editingBatchId = null;
     let editState = null;
     let pendingEditSides = new Set();
+    let groupJvData = {source: 0, destination: 0};
 
     function toMinorUnits(value) {
         const number = Number(value);
@@ -347,6 +348,19 @@ $(function () {
 
         if (ipoRequests[side]) ipoRequests[side].abort();
         select.empty().prop('disabled', true);
+
+        if (groupId) {
+            const jvCell = $(`.jv-cell[data-group-id="${groupId}"]`);
+            if (jvCell.length) {
+                const tableJv = parseFloat(jvCell.data('jv-amount'));
+                if (!isNaN(tableJv)) {
+                    groupJvData[side] = tableJv;
+                }
+            }
+        } else {
+            groupJvData[side] = 0;
+        }
+
         renderAllocations();
         if (!groupId) return;
 
@@ -360,6 +374,9 @@ $(function () {
             method: 'GET',
             success: function (response) {
                 select.empty();
+                if (response.jv_amount !== undefined) {
+                    groupJvData[side] = Number(response.jv_amount) || 0;
+                }
                 // CurrentIpoName has no creation timestamp, so ascending ID is
                 // its creation order: oldest IPO first, newest IPO last.
                 const ipoData = (response.data || []).slice().sort(function (a, b) {
@@ -532,7 +549,14 @@ $(function () {
             'data-jv': '1'
         });
         row.append($('<td>').append($('<strong>').text('JV Entry')));
-        row.append($('<td>').text('Excess'));
+        const jvBalance = groupJvData[side] !== undefined ? Number(groupJvData[side]) : 0;
+        const jvFormatted = '₹' + jvBalance.toFixed(2);
+        row.append($('<td>').append($('<input>', {
+            type: 'text',
+            class: 'form-control form-control-sm ct-jv-available',
+            value: jvFormatted,
+            readonly: true
+        })));
         row.append($('<td>').append($('<input>', {
             type: 'number',
             class: 'form-control form-control-sm ct-jv-amount',
@@ -558,7 +582,8 @@ $(function () {
             checked: amount > 0,
             disabled: true
         })));
-        row.toggle(amount > 0);
+        const hasMatchingJV = (jvBalance !== 0) && (dueType({due: jvBalance}) === amountType);
+        row.toggle(amount > 0 || hasMatchingJV);
         return row;
     }
 
@@ -653,6 +678,10 @@ $(function () {
         const remainder = expectedNet - ipoNet;
         const row = $(`#combinedTransferModal .ct-jv-row[data-side="${side}"]`);
         const canBalance = ipoGross + Math.abs(remainder) <= master;
+        const jvBalance = groupJvData[side] !== undefined ? Number(groupJvData[side]) : 0;
+        const hasMatchingJV = (jvBalance !== 0) && (dueType({due: jvBalance}) === expectedType);
+
+        row.find('.ct-jv-available').val('₹' + jvBalance.toFixed(2));
 
         if (remainder !== 0 && canBalance) {
             const jvType = remainder > 0 ? 'credit' : 'debit';
@@ -662,6 +691,13 @@ $(function () {
                 .val(jvType.charAt(0).toUpperCase() + jvType.slice(1))
                 .attr('data-value', jvType);
             row.find('.ct-allocation-include').prop('checked', true);
+        } else if (hasMatchingJV) {
+            row.show();
+            row.find('.ct-jv-amount').val('0.00');
+            row.find('.ct-jv-type')
+                .val(expectedType.charAt(0).toUpperCase() + expectedType.slice(1))
+                .attr('data-value', expectedType);
+            row.find('.ct-allocation-include').prop('checked', false);
         } else {
             row.hide();
             row.find('.ct-jv-amount').val('0.00');
@@ -875,8 +911,11 @@ $(function () {
     function collectJV(side) {
         const row = $(`#combinedTransferModal .ct-jv-row[data-side="${side}"]:visible`);
         if (!row.length) return null;
+        if (!row.find('.ct-allocation-include').is(':checked')) return null;
+        const amount = Number(row.find('.ct-jv-amount').val());
+        if (!amount || amount <= 0) return null;
         return {
-            amount: Number(row.find('.ct-jv-amount').val()).toFixed(2),
+            amount: amount.toFixed(2),
             amount_type: row.find('.ct-jv-type').attr('data-value'),
             remark: row.find('.ct-row-remark').val().trim()
         };
@@ -996,6 +1035,7 @@ $(function () {
         editingBatchId = null;
         editState = null;
         pendingEditSides.clear();
+        groupJvData = {source: 0, destination: 0};
         modal.find('.modal-title').text('JV Payment Between Groups');
         $('#ct_save').text('Save Transfer');
         showValidation('');

@@ -1,0 +1,115 @@
+{% comment %} The BUY / SELL order form: Group, Date and Time, the Kostak / Subject To / Premium / Call / Put rows, remark and the two Place buttons.
+   Used by templates/buy_sell.html and by the Trades pop-up (home/order_entry_views.py: order_entry, ?modal=1). Its script is
+   templates/partials/order_entry_script.html (initOrderEntry). {% endcomment %}
+{% load static %}
+<form method="post" id="placeOrderForm" class="needs-validation form oe-form{% if modal %} oe-in-modal{% endif %}" novalidate
+      data-ipo-id="{{ IPOName.id|default:0 }}" data-side="{{ side }}" data-max-quantity="{{ max_quantity }}"
+      data-post-url="{% if modal %}/{{ IPOid }}/{{ side }}{% endif %}" data-clean-url="/{{ IPOid }}/{{ side }}" data-telegram-url="{% url 'place_order' IPOid order_type %}"
+      data-whatsapp-url="{% if side == 'SELL' %}{% url 'whatsapp:send_sell_order' IPOid %}{% else %}{% url 'whatsapp:send_buy_order' IPOid %}{% endif %}">
+    {% csrf_token %}
+    {{ rows|json_script:"order-rows" }}
+
+    <div class="form-row oe-head">
+        <label for="validationCustom04" class="col-12 col-md-2 col-xl-1 col-form-label">Group&nbsp;<font color="red">*</font></label>
+        <div class="form-group col-12 col-md-7 col-xl-5">
+            <select class="form-control" autocomplete="off" id="validationCustom04" autofocus="autofocus" name="item_id" required>
+                <option selected disabled value="">Select Group</option>
+                {% for i in entry %}
+                <option {% if selectgroup == i.GroupName %} selected {% endif %} value="{{ i.GroupName }}">{{ i.GroupName }}</option>
+                {% endfor %}
+            </select>
+            <div class="invalid-feedback">Please select a valid Group.</div>
+        </div>
+    </div>
+    <div class="form-row oe-head">
+        <label for="datetime" class="col-12 col-md-2 col-xl-1 col-form-label">Date and Time</label>
+        <div class="form-group col-12 col-md-7 col-xl-5">
+            <input tabindex="-1" type="datetime-local" style="width: 100%;" class="form-control width" step="1" name="datetime" id="datetime" value='{% now "Y-m-d H:i:s" %}' min="2020-01-01T00:00:00" max='{% now "Y-m-d H:i:s" %}' required>
+            <div class="invalid-feedback">Please Enter Valid Date and Time.</div>
+        </div>
+    </div>
+
+    <div id="oe-hidden-bar" class="oe-hidden-bar" hidden>
+        <span class="oe-hidden-label">Hidden:</span>
+        <span id="oe-hidden-chips"></span>
+        <button type="button" id="oe-show-all" class="btn btn-sm btn-link" hidden>Show all</button>
+    </div>
+
+    <div class="oe-grid">
+    {% if mainboard %}
+    <div class="oe-colhead d-none d-lg-flex">
+        <span class="oe-colhead-gap"></span>
+        <div class="row">
+            <div class="col-lg-4 oe-colcell" data-section="retail"><label name="Retailinvestor">Retail ( &lt; 15,000) </label> {% include 'partials/order_entry_hide_button.html' with key='retail' name='Retail' %}</div>
+            <div class="col-lg-4 oe-colcell" data-section="shni"><label name="SHNIinvestor">SHNI ( &gt; 2 Lakhs)</label> {% include 'partials/order_entry_hide_button.html' with key='shni' name='SHNI' %}</div>
+            <div class="col-lg-4 oe-colcell" data-section="bhni"><label name="BHNIinvestor">BHNI ( &gt; 10 lakhs)</label> {% include 'partials/order_entry_hide_button.html' with key='bhni' name='BHNI' %}</div>
+        </div>
+    </div>
+    {% else %}
+    <div class="oe-colhead d-none d-lg-flex">
+        <span class="oe-colhead-gap"></span>
+        <div class="row"><div class="col-lg-4 oe-colcell" data-section="retail"><label name="Retailinvestor">Retail ( &gt; 2 Lakhs) </label> {% include 'partials/order_entry_hide_button.html' with key='retail' name='Retail' %}</div></div>
+    </div>
+    {% endif %}
+
+    <div class="oe-section">
+        <label class="oe-title">Kostak</label>
+        <div class="row oe-tiers">
+            {% for r in kostak_rows %}{% if r.investor == 'RETAIL' or mainboard %}{% include 'partials/order_entry_tier.html' %}{% endif %}{% endfor %}
+        </div>
+    </div>
+
+    <div class="oe-section">
+        <label class="oe-title">Subject To</label>
+        <div class="row oe-tiers">
+            {% for r in subject_rows %}{% if r.investor == 'RETAIL' or mainboard %}{% include 'partials/order_entry_tier.html' %}{% endif %}{% endfor %}
+        </div>
+    </div>
+
+    </div>
+
+    <div class="oe-section oe-others">
+        <div class="row oe-tiers">
+            {% for r in other_rows %}{% include 'partials/order_entry_options.html' %}{% endfor %}
+        </div>
+    </div>
+
+    <div class="oe-section oe-remark">
+        <!-- Remark Section -->
+                        <div class="form-row" style="margin-bottom: 1%; align-items: center;">
+                            <div class="col-xl-1 col-lg-1 col-md-2 col-sm-12 col-12" style="padding-right: 0;">
+                                <label for="remarkTemplate" style="margin-bottom: 0; font-weight: bold;">Remark:</label>
+                            </div>
+                            <div class="col-xl-4 col-lg-4 col-md-5 col-sm-12 col-12" style="position: relative; padding-right: 40px;">
+                                <div class="tags-input-container" style="position: relative;">
+                                    <div class="tags-display" id="tagsDisplay" style="min-height: 38px; border: 1px solid #ced4da; border-radius: 0.25rem; padding: 4px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; cursor: text; background: white;">
+                                        <input type="text" id="remarkInput" class="form-control input-small-font" placeholder="Add remark or select from dropdown" style="border: none; flex: 1; min-width: 150px; outline: none; box-shadow: none; padding: 2px 4px; height: 30px;">
+                                    </div>
+                                    <button type="button" id="remarkDropdownBtn" style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; padding: 4px; z-index: 10;">▼</button>
+                                    <div id="remarkDropdown" style="display: none; position: absolute; top: 100%; left: 0; right: 0; background: white; border: 1px solid #ced4da; border-radius: 0.25rem; margin-top: 2px; overflow-y: visible; z-index: 1000; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                                        <div class="dropdown-item" data-value="First Day Bidding - (FDB)" style="padding: 8px 12px; cursor: pointer; color: #000;">First Day Bidding - (FDB)</div>
+                                        <div class="dropdown-item" data-value="Second Day Bidding - (SDB)" style="padding: 8px 12px; cursor: pointer; color: #000;">Second Day Bidding - (SDB)</div>
+                                        <div class="dropdown-item" data-value="Any Day Bidding - (ADB)" style="padding: 8px 12px; cursor: pointer; color: #000;">Any Day Bidding - (ADB)</div>
+                                        <div class="dropdown-item" data-value="QIB Application" style="padding: 8px 12px; cursor: pointer; color: #000;">QIB Application</div>
+                                        <div class="dropdown-item" data-value="Shareholder Application" style="padding: 8px 12px; cursor: pointer; color: #000;">Shareholder Application</div>
+                                        <div class="dropdown-item" data-value="Profit Sharing" title="Profit Sharing (i.e. 50:50) : 50(own) : 50(client)" style="padding: 8px 12px; cursor: pointer; color: #000;">Profit Sharing</div>
+                                        <div class="dropdown-item" data-value="Subject to + Fix Charges Amount:" style="padding: 8px 12px; cursor: pointer; color: #000;">Subject to + Fix Charges Amount:</div>
+                                    </div>
+                                </div>
+                                <input type="hidden" name="remark_tags" id="remarkTags">
+                                <input type="hidden" name="remark_text" id="remarkText">
+                            </div>
+                            <div class="col-xl-7 col-lg-7 col-md-5 col-sm-12 col-12 mt-2 mt-md-0" style="padding-left: 10px; padding-right: 10px;">
+                                <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+                                    <button class="btn btn-{{ btn_class }}" type="button" id="btnPlaceOnly" style="flex: 1 1 auto; min-height: 38px; padding: 6px 18px; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center;">Place {{ side }} Order</button>
+                                    <button class="btn btn-{{ btn_class }}" type="button" id="btnPlaceWithTelegram" style="flex: 1 1 auto; min-height: 38px; padding: 6px 18px; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center;">Place {{ side }} Order + 
+                                        <svg width="20" height="18" fill="currentColor" class="bi bi-telegram" viewBox="0 0 16 16" style="vertical-align: middle; margin-left: 6px;">
+                                            <path d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0M8.287 5.906q-1.168.486-4.666 2.01-.567.225-.595.442c-.03.243.275.339.69.47l.175.055c.408.133.958.288 1.243.294q.39.01.868-.32 3.269-2.206 3.374-2.30c.05-.012.12-.026.166.016s.042.12.037.141c-.03.129-1.227 1.241-1.846 1.817-.193.18-.33.307-.358.336a8 8 0 0 1-.188.186c-.38.366-.664.64.015 1.088.327.216.589.393.85.571.284.194.568.387.936.629q.14.092.27.187c.331.236.63.448.997.414.214-.02.435-.22.547-.82.265-1.417.786-4.486.906-5.751a1.4 1.4 0 0 0-.013-.315.34.34 0 0 0-.114-.217.53.53 0 0 0-.31-.093c-.3.005-.763.166-2.984 1.09"/>
+                                        </svg>
+                                    </button>
+                                    <button class="btn btn-success" type="button" id="btnSendWhatsApp" style="flex: 1 1 auto; min-height: 38px; padding: 6px 18px; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; background-color: #25D366; border-color: #25D366;">Send to WhatsApp</button>
+                                </div>
+                            </div>
+                        </div>
+    </div>
+</form>

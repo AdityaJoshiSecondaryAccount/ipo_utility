@@ -1,0 +1,335 @@
+{% comment %} The script of the BUY / SELL order form (templates/partials/order_entry_form.html): remark tags, the premium-rate tick boxes,
+   hide / show sections, the checks before anything is sent, the two Place buttons and the Enter key.
+   Include it once on a page, then call  initOrderEntry(formElement, {onPlaced: function () {...}})  whenever the form is on
+   the page: at load on the BUY / SELL page, after the form is fetched in the Trades pop-up. {% endcomment %}
+<script>
+(function () {
+    // used by the onclick of the premium-rate tick boxes in order_entry_tier.html
+    window.toggleSubjectToRatePlaceholder = function (category) {
+        const checkbox = document.getElementById('subjectToIsPremium' + category);
+        const rateInput = document.getElementById('subjectToRateInput' + category);
+        if (!checkbox || !rateInput) return;
+        if (checkbox.checked) {
+            rateInput.placeholder = "Price per Share";
+            rateInput.title = "Premium Rate";
+            checkbox.title = "Application Rate";
+        } else {
+            rateInput.placeholder = "Price per PAN";
+            rateInput.title = "Application Rate";
+            checkbox.title = "Premium Rate";
+        }
+    };
+
+    // The page's own alert (same look as the success / error messages at the top of the page).
+    window.showOrderAlert = function (lines, title) {
+        var old = document.getElementById('successalerts');
+        if (old) old.remove();
+        var box = document.createElement('div');
+        box.className = 'alert alert-danger alert-dismissible fixed-top oe-alert';
+        box.id = 'successalerts';
+        box.setAttribute('role', 'alert');
+        box.style.position = 'fixed';
+        box.innerHTML = '<button type="button" class="close" data-dismiss="alert" aria-label="Close" style="position:absolute;right:12px;top:6px;background:none;border:0;font-size:1.5rem;line-height:1;cursor:pointer;" onclick="this.parentNode.remove()"><span aria-hidden="true">&times;</span></button><b></b>';
+        box.querySelector('b').textContent = title;
+        lines.forEach(function (t) { box.appendChild(document.createElement('br')); box.appendChild(document.createTextNode(t)); });
+        document.body.appendChild(box);
+        clearTimeout(window._orderAlertTimer);
+        window._orderAlertTimer = setTimeout(function () { box.remove(); }, 8000);
+    };
+
+    window.initOrderEntry = function (form, options) {
+        options = options || {};
+        if (form._oeAbort) form._oeAbort.abort();                    // listeners of an earlier form on the same page
+        const abort = new AbortController();
+        form._oeAbort = abort;
+        const signal = abort.signal;
+        form._oeDestroy = function () { abort.abort(); };
+
+        const ds = form.dataset;
+        const SIDE = ds.side;
+        const IPO_ID = parseInt(ds.ipoId, 10) || 0;
+        const MAX_QUANTITY = parseInt(ds.maxQuantity, 10);
+        const ROWS = JSON.parse(form.querySelector('#order-rows').textContent);
+        const csrfToken = form.querySelector('[name="csrfmiddlewaretoken"]').value;
+        const q = function (id) { return form.querySelector('#' + id); };
+        const onPlaced = options.onPlaced || function () { window.location.replace(ds.cleanUrl); };
+
+        // ---------------------------------------------------------------- remark tags
+        const tagsDisplay = q('tagsDisplay');
+        const remarkInput = q('remarkInput');
+        const remarkDropdown = q('remarkDropdown');
+        const remarkDropdownBtn = q('remarkDropdownBtn');
+        const remarkTags = q('remarkTags');
+        const remarkText = q('remarkText');
+        const btnPlaceOnly = q('btnPlaceOnly');
+        const btnPlaceWithTelegram = q('btnPlaceWithTelegram');
+        const btnSendWhatsApp = q('btnSendWhatsApp');
+        let tags = [];
+
+        function updateHiddenField() { remarkTags.value = JSON.stringify(tags); }
+        function createTag(text) {
+            const tag = document.createElement('span');
+            tag.className = 'remark-tag';
+            tag.style.cssText = 'display: inline-flex; align-items: center; background: #007bff; color: white; padding: 4px 8px; border-radius: 4px; font-size: 13px; margin: 2px;';
+            tag.dataset.value = text;
+            tag.appendChild(document.createTextNode(text + ' '));
+            const close = document.createElement('span');
+            close.style.cssText = 'margin-left: 6px; cursor: pointer; font-weight: bold;';
+            close.textContent = '×';
+            close.addEventListener('click', function () {
+                tags = tags.filter(function (t) { return t !== text; });
+                tag.remove();
+                updateHiddenField();
+            });
+            tag.appendChild(close);
+            return tag;
+        }
+        function addTag(text) {
+            text = text.trim();
+            if (text && !tags.includes(text)) {
+                tags.push(text);
+                tagsDisplay.insertBefore(createTag(text), remarkInput);
+                updateHiddenField();
+            }
+        }
+        remarkDropdownBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            remarkDropdown.style.display = remarkDropdown.style.display === 'none' ? 'block' : 'none';
+        });
+        form.querySelectorAll('#remarkDropdown .dropdown-item').forEach(function (item) {
+            item.addEventListener('click', function () { addTag(this.dataset.value); remarkDropdown.style.display = 'none'; });
+            item.addEventListener('mouseenter', function () { this.style.background = '#f8f9fa'; });
+            item.addEventListener('mouseleave', function () { this.style.background = 'white'; });
+        });
+        remarkInput.addEventListener('input', function () { remarkText.value = this.value; });
+        remarkInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                btnPlaceWithTelegram.click();     // Enter in the Remark box = Place Order + Telegram, like every other box
+            }
+        });
+        tagsDisplay.addEventListener('click', function () { remarkInput.focus(); });
+        document.addEventListener('click', function (e) {
+            if (!e.target.closest('.tags-input-container')) remarkDropdown.style.display = 'none';
+        }, { signal: signal });
+
+        // ---------------------------------------------------------------- premium-rate tick boxes, remembered per IPO
+        const premiumCheckboxes = ['subjectToIsPremiumRetail', 'subjectToIsPremiumSHNI', 'subjectToIsPremiumBHNI'];
+        const isNewIPO = IPO_ID === 0 || !localStorage.getItem('ipo_' + IPO_ID);
+        premiumCheckboxes.forEach(function (checkboxId) {
+            const checkbox = q(checkboxId);
+            if (!checkbox) return;
+            const category = checkboxId.replace('subjectToIsPremium', '');
+            if (isNewIPO) {
+                checkbox.checked = true;                                     // first visit to an IPO: every box ticked
+            } else {
+                const lastState = localStorage.getItem('checkbox_' + IPO_ID + '_' + checkboxId);
+                if (lastState !== null) checkbox.checked = lastState === 'true';
+            }
+            window.toggleSubjectToRatePlaceholder(category);
+            checkbox.addEventListener('change', function () {
+                localStorage.setItem('checkbox_' + IPO_ID + '_' + checkboxId, this.checked.toString());
+                window.toggleSubjectToRatePlaceholder(category);
+            });
+        });
+        if (isNewIPO && IPO_ID !== 0) localStorage.setItem('ipo_' + IPO_ID, 'visited');
+
+        // ---------------------------------------------------------------- hide / show a section
+        // A hidden section keeps what was typed but is not sent and not checked. Remembered in this browser, per IPO.
+        (function () {
+            const KEY = 'hidden_sections_' + IPO_ID;
+            const NAMES = { retail: 'Retail', shni: 'SHNI', bhni: 'BHNI', premium: 'Premium', call: 'Call', put: 'Put' };
+            const bar = q('oe-hidden-bar');
+            const chips = q('oe-hidden-chips');
+            const showAll = q('oe-show-all');
+            let hidden = [];
+            try { hidden = (JSON.parse(localStorage.getItem(KEY)) || []).filter(function (k) { return NAMES[k]; }); } catch (e) { hidden = []; }
+
+            function save() { try { localStorage.setItem(KEY, JSON.stringify(hidden)); } catch (e) { /* private mode: it just is not remembered */ } }
+            function apply() {
+                form.querySelectorAll('[data-section]').forEach(function (el) {
+                    const off = hidden.indexOf(el.dataset.section) !== -1;
+                    el.classList.toggle('oe-off', off);
+                    el.querySelectorAll('input, select').forEach(function (box) { box.disabled = off; });
+                });
+                form.querySelectorAll('.oe-tiers').forEach(function (row) {      // no divider before the first visible block
+                    let first = true;
+                    Array.prototype.forEach.call(row.children, function (block) {
+                        block.classList.remove('oe-first');
+                        if (!block.classList.contains('oe-off') && first) { block.classList.add('oe-first'); first = false; }
+                    });
+                });
+                // nothing left in a block: hide the block (its Kostak / Subject To labels, its frame) as well
+                const grid = form.querySelector('.oe-grid');
+                if (grid) grid.classList.toggle('oe-off', grid.querySelectorAll('.oe-tier:not(.oe-off)').length === 0);
+                const others = form.querySelector('.oe-others');
+                if (others) others.classList.toggle('oe-off', others.querySelectorAll('.oe-tier:not(.oe-off)').length === 0);
+                bar.hidden = hidden.length === 0;
+                chips.innerHTML = '';
+                hidden.forEach(function (key) {
+                    const chip = document.createElement('button');
+                    chip.type = 'button';
+                    chip.className = 'btn btn-sm btn-outline-secondary oe-chip';
+                    chip.dataset.show = key;
+                    chip.textContent = NAMES[key] + ' – show';
+                    chips.appendChild(chip);
+                });
+                showAll.hidden = hidden.length < 2;
+            }
+            form.addEventListener('click', function (event) {
+                const hide = event.target.closest('[data-hide]');
+                if (hide) {
+                    if (hidden.indexOf(hide.dataset.hide) === -1) hidden.push(hide.dataset.hide);
+                    save(); apply();
+                    return;
+                }
+                const show = event.target.closest('[data-show]');
+                if (show) {
+                    hidden = hidden.filter(function (key) { return key !== show.dataset.show; });
+                    save(); apply();
+                }
+            });
+            showAll.addEventListener('click', function () { hidden = []; save(); apply(); });
+            apply();
+        })();
+
+        // ---------------------------------------------------------------- the two Place buttons
+        function notPlacedTitle(count) { return count === 1 ? 'Order not placed' : 'Order not placed: ' + count + ' things to correct'; }
+
+        // Buttons: locked while an order is being sent, put back when nothing was placed.
+        const orderButtons = [btnPlaceOnly, btnPlaceWithTelegram, btnSendWhatsApp].filter(Boolean);
+        const orderButtonHtml = orderButtons.map(function (b) { return b.innerHTML; });
+        function lockButtons(clicked) {
+            orderButtons.forEach(function (b) { b.disabled = true; b.classList.add('disabled'); });
+            clicked.innerHTML = 'Placing ' + SIDE + ' Order... <i class="fa fa-spinner fa-spin"></i>';
+        }
+        function resetOrderButtons() {
+            orderButtons.forEach(function (b, i) { b.disabled = false; b.classList.remove('disabled'); b.innerHTML = orderButtonHtml[i]; });
+        }
+
+        // Check the form BEFORE anything is sent: a failed check must not reload the page (the typed values would be lost).
+        // The server runs the same rules (home/order_entry_views.py: validate_order_post).
+        function checkOrderForm() {
+            const items = [];
+            let first = null;
+            const problem = function (el, text) { items.push(text); if (!first && el) first = el; };
+            const field = function (n) { return n ? form.querySelector('[name="' + n + '"]') : null; };
+            const text = function (el) { return el ? el.value.trim() : ''; };
+
+            const group = field('item_id');
+            if (group && !group.value) problem(group, 'Group: Select a Group.');
+            const dt = q('datetime');
+            if (dt && !dt.checkValidity()) {
+                if (dt.validity.rangeOverflow) {
+                    problem(dt, 'Date and Time: A future date and time is not allowed. Latest allowed: ' + dt.max.replace('T', ' ').replace(/^(\d{4})-(\d{2})-(\d{2})/, '$3/$2/$1') + '.');
+                } else {
+                    problem(dt, 'Date and Time: Please enter a valid date and time.');
+                }
+            }
+
+            let used = 0;
+            ROWS.forEach(function (r) {
+                const qty = field(r.qty), rate = field(r.rate), strike = field(r.strike);
+                if (!qty || !rate || qty.disabled) return;      // SHNI / BHNI rows do not exist on an SME IPO; a hidden section is not part of the order
+                const qv = text(qty), rv = text(rate), sv = text(strike);
+                const stuck = qty.validity.badInput || rate.validity.badInput;
+                if (qv === '' && rv === '' && sv === '' && !stuck) return;
+                used++;
+                const rowMaxQty = r.max_quantity || MAX_QUANTITY;
+                if (qv === '' || qty.validity.badInput) {
+                    problem(qty, r.label + ': ' + (qty.validity.badInput ? 'Quantity must be a whole number of 1 or more.' : 'enter a Quantity.'));
+                } else if (!/^\d+$/.test(qv) || parseInt(qv, 10) < 1) {
+                    problem(qty, r.label + ': Quantity must be a whole number of 1 or more.');
+                } else if (parseInt(qv, 10) > rowMaxQty) {
+                    problem(qty, r.label + ': Quantity can be at most ' + rowMaxQty + '.');
+                }
+                if (rv === '') {
+                    problem(rate, r.label + ': enter a Rate.');
+                } else if (!/^-?(\d+\.?\d*|\.\d+)$/.test(rv)) {
+                    problem(rate, r.label + ': Rate must be a number.');
+                }
+                if (strike) {
+                    if (sv === '') problem(strike, r.label + ': enter a Strike Price.');
+                    else if (!/^(\d+\.?\d*|\.\d+)$/.test(sv)) problem(strike, r.label + ': Strike Price must be a number.');
+                }
+            });
+            if (used === 0) {
+                problem(field('KostakQTY'), 'Nothing to place. Enter a Quantity and a Rate in at least one row.');
+            }
+            if (!items.length) return true;
+            window.showOrderAlert(items, notPlacedTitle(items.length));
+            if (first) first.focus();
+            return false;
+        }
+
+        function postForm(url, extra) {
+            const data = new FormData(form);
+            if (extra) Object.keys(extra).forEach(function (k) { data.append(k, extra[k]); });
+            return fetch(url, { method: "POST", body: data, headers: { "X-CSRFToken": csrfToken } }).then(function (res) { return res.json(); });
+        }
+        function showFailure(data) {
+            const lines = data.errors && data.errors.length ? data.errors : [data.message || 'Something went wrong.'];
+            window.showOrderAlert(lines, notPlacedTitle(lines.length));
+            resetOrderButtons();
+        }
+        function lostConnection() {
+            window.showOrderAlert(['The server did not answer. Check Recent Orders before placing again.'], 'Order may not have been placed');
+            resetOrderButtons();
+        }
+        const postUrl = function () { return ds.postUrl || window.location.href; };
+
+        // Place Order only
+        btnPlaceOnly.addEventListener("click", function () {
+            if (!checkOrderForm()) return;
+            lockButtons(btnPlaceOnly);
+            postForm(postUrl(), { placeOrderOnly: true })
+                .then(function (data) { if (data.status === 'success') onPlaced(); else showFailure(data); })
+                .catch(lostConnection);
+        });
+
+        // Place Order + Telegram: the order first; the Telegram message only if the order was placed.
+        btnPlaceWithTelegram.addEventListener("click", function () {
+            if (!checkOrderForm()) return;
+            lockButtons(btnPlaceWithTelegram);
+            postForm(postUrl())
+                .then(function (data) {
+                    if (data.status !== 'success') { showFailure(data); return; }
+                    return postForm(ds.telegramUrl)
+                        .catch(function () {
+                            window.showOrderAlert(['The order was placed, but the Telegram message could not be sent.'], 'Order placed');
+                            return new Promise(function (done) { setTimeout(done, 2500); });
+                        })
+                        .then(function () { onPlaced(); });
+                })
+                .catch(lostConnection);
+        });
+
+        // Place Order + WhatsApp: the order first; the WhatsApp message only if the order was placed.
+        if (btnSendWhatsApp) {
+            btnSendWhatsApp.addEventListener("click", function () {
+                if (!checkOrderForm()) return;
+                lockButtons(btnSendWhatsApp);
+                postForm(postUrl(), { placeOrderWithWhatsApp: true })
+                    .then(function (data) {
+                        if (data.status !== 'success') { showFailure(data); return; }
+                        return postForm(ds.whatsappUrl)
+                            .catch(function () {
+                                window.showOrderAlert(['The order was placed, but the WhatsApp message could not be sent.'], 'Order placed');
+                                return new Promise(function (done) { setTimeout(done, 2500); });
+                            })
+                            .then(function () { onPlaced(); });
+                    })
+                    .catch(lostConnection);
+            });
+        }
+
+        // Enter in a box = the "Place Order + Telegram" button (the form is checked first). The Remark box has its own handler that does the same.
+        form.addEventListener("keydown", function (event) {
+            if (event.key === "Enter" && (event.target.tagName === "INPUT" || event.target.tagName === "SELECT") && event.target.id !== "remarkInput") {
+                event.preventDefault();
+                btnPlaceWithTelegram.click();
+            }
+        });
+    };
+})();
+</script>

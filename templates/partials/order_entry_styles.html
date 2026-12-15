@@ -1,0 +1,79 @@
+{% comment %} Styles of the BUY / SELL order form (templates/partials/order_entry_form.html). Used by the BUY / SELL page and by the
+   Trades page pop-up. Everything is scoped to .oe-form, and the few Bootstrap 4 pieces the form uses (form-row,
+   form-group) are defined here so it looks the same under Bootstrap 4 (BUY / SELL page) and Bootstrap 5 (Trades). {% endcomment %}
+<style>
+    .oe-form .form-row { display: flex; flex-wrap: wrap; margin-right: -5px; margin-left: -5px; }
+    .oe-form .form-row > .col, .oe-form .form-row > [class*="col-"] { padding-right: 5px; padding-left: 5px; }
+    .oe-form .form-group { margin-bottom: 1rem; }
+    .oe-form label { font-weight: bold; }
+    .oe-form .labelA { display: block; text-align: left; margin-bottom: .2rem; font-size: .9rem; }
+    .oe-form .input-small-font { height: 38px; line-height: normal; }
+    .oe-form .input-small-font:hover { background-color: #f0f0f0; }
+    .oe-form .row { margin-top: 0; max-width: none; }
+
+    /* sections (cards) */
+    .oe-section {
+        background: #fff; border: 1px solid rgba(0, 0, 0, .12); border-radius: 8px;
+        padding: 12px 14px 4px; margin-bottom: 12px;
+    }
+    .oe-title { display: block; font-size: 1.1rem; margin-bottom: 8px; }
+    .oe-tier { margin-bottom: 10px; }
+    .oe-off { display: none !important; }
+    .oe-hide { border: 0; background: none; padding: 0 4px; color: #6c757d; cursor: pointer; line-height: 1; vertical-align: middle; }
+    .oe-hide:hover { color: #000; }
+    .oe-tier-head { display: flex; align-items: center; justify-content: space-between; }
+    .oe-colcell { text-align: center; }
+    .oe-hidden-bar { margin: 6px 0; padding: 4px 8px; background: rgba(0, 0, 0, .04); border-radius: 6px; font-size: .9rem; }
+    .oe-hidden-bar .oe-chip { margin: 0 4px 0 2px; }
+    .oe-tier-label { display: block; margin-bottom: 6px; }
+    .oe-premium-box { position: relative; width: 28px; height: 38px; }
+    .oe-premium-box .form-check-input { position: static !important; margin: 6px 0 0 !important; transform: scale(1.4); }
+    .oe-remark { padding-bottom: 12px; }
+
+    /* phones */
+    @media (max-width: 575.98px) {
+        .oe-section { padding: 10px 10px 2px; }
+        .oe-form .form-control { font-size: 16px; }              /* stops iOS zooming into a box */
+        /* the Place buttons stay in view, just above the footer navigation */
+        .oe-remark #btnPlaceOnly, .oe-remark #btnPlaceWithTelegram { flex: 1 1 100% !important; }
+        .oe-remark .col-xl-7 {
+            position: sticky; bottom: 52px; z-index: 50; background: #fff; padding: 8px 4px; margin-top: 8px;
+            box-shadow: 0 -3px 8px rgba(0, 0, 0, .12); border-radius: 6px;
+        }
+        .oe-in-modal .oe-remark .col-xl-7 { bottom: 0; }          /* no footer navigation behind a pop-up */
+    }
+
+    /* desktop: rows = Kostak / Subject To, columns = Retail / SHNI / BHNI */
+    @media (min-width: 992px) {
+        .oe-head .col-form-label { font-weight: bold; }
+        .oe-grid { border-top: 1px solid rgba(0, 0, 0, .12); border-bottom: 1px solid rgba(0, 0, 0, .12); padding: 12px 0 6px; margin: 4px 0 12px; }
+        .oe-grid .oe-section { background: none; border: 0; border-radius: 0; padding: 0; margin: 0; display: flex; align-items: flex-start; }
+        .oe-grid .oe-title { flex: 0 0 11%; max-width: 110px; margin: 31px 0 0; font-size: 1rem; }
+        .oe-grid .oe-section > .row { flex: 1; margin: 0; }
+        .oe-colhead { display: flex; }
+        .oe-colhead-gap { flex: 0 0 11%; max-width: 110px; }
+        .oe-colhead .row { flex: 1; margin: 0; }
+        .oe-colhead label { display: inline-block; text-align: center; margin-bottom: 8px; }
+        .oe-grid .oe-tier { padding-left: 1.2rem; padding-right: 1.2rem; padding-bottom: 8px; margin-bottom: 0; }   /* padding, not margin: the divider lines run unbroken between Kostak and Subject To */
+        .oe-grid .oe-tier { border-left: 1px solid #000; }
+        .oe-grid .oe-tier.oe-first { border-left: 0; }
+        .oe-grid .oe-section > .row > .oe-tier, .oe-colhead .row > .oe-colcell { flex: 1 1 0; max-width: none; }   /* what is left fills the width */
+        .oe-form .labelA { text-align: center; }
+        .oe-others, .oe-remark { background: none; border: 0; border-radius: 0; padding: 0; margin-bottom: 10px; }
+        .oe-others { border-bottom: 1px solid rgba(0, 0, 0, .12); padding-bottom: 6px; }
+        .oe-others .oe-tier-head { justify-content: center; margin-bottom: 14px; }   /* Premium / Call / Put: title and eye button centred */
+        .oe-others .oe-tier-label { text-align: center; margin-bottom: 0; margin-right: 6px; }
+    }
+    @media (min-width: 1200px) {
+        .oe-others .oe-tier { border-left: 1px solid #000; }
+        .oe-others .oe-tier.oe-first { border-left: 0; }
+        .oe-others .row > .oe-tier { flex: 1 1 0; max-width: none; }
+        .oe-others .oe-tier { padding-left: 1.2rem; padding-right: 1.2rem; }
+    }
+    @media (min-width: 992px) and (max-width: 1199.98px) {
+        .oe-grid .oe-tier { padding-left: .6rem; padding-right: .6rem; }
+    }
+
+    /* the alert of a refused order must also show above a pop-up */
+    #successalerts.oe-alert { z-index: 2000; }
+</style>

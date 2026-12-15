@@ -1,0 +1,307 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+
+<head>
+    <!-- Favicon -->
+    <link rel="icon" type="image/x-icon" href="{% static 'image/favicon.ico' %}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{% static 'image/favicon-32x32.png' %}">
+    <link rel="icon" type="image/png" sizes="16x16" href="{% static 'image/favicon-16x16.png' %}">
+    <link rel="shortcut icon" href="{% static 'image/favicon.ico' %}">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Verify Email - 30-Day Free Trial</title>
+    <link rel="stylesheet" href="{% static 'CSS/all.min.css' %}" />
+    <link href="{% static 'CSS/bootstrap.min.css' %}" rel="stylesheet" id="bootstrap-css">
+    
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+
+        body {
+            background: bisque;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px 0;
+        }
+
+        .container {
+            max-width: 480px;
+            padding: 0 20px;
+            margin: auto;
+        }
+
+        .wrapper {
+            width: 100%;
+            background: rgba(0, 0, 0, 0.55);
+            border-radius: 8px;
+            box-shadow: 0px 4px 15px 2px rgba(0, 0, 0, 0.2);
+            padding: 20px 0 25px 0;
+        }
+
+        .wrapper .title {
+            padding: 10px 20px 5px 20px;
+            border-radius: 8px 8px 0 0;
+            color: #fff;
+            text-align: center;
+        }
+
+        .wrapper .title h2 {
+            font-size: 32px;
+            font-weight: 700;
+            margin-bottom: 8px;
+            text-decoration: underline;
+            color: #fff;
+            letter-spacing: 0.5px;
+        }
+
+        .wrapper .subtitle {
+            text-align: center;
+            padding: 0 25px 15px 25px;
+            color: #f1f1f1;
+            font-size: 15px;
+            line-height: 1.5;
+        }
+
+        .wrapper .subtitle strong {
+            color: #ffffff;
+            word-break: break-all;
+            font-size: 16px;
+        }
+
+        .wrapper form {
+            padding: 10px 25px 15px 25px;
+        }
+
+        .wrapper form .row {
+            height: 48px;
+            margin-bottom: 18px;
+            position: relative;
+        }
+
+        .wrapper form .row input {
+            height: 100%;
+            width: 100%;
+            outline: none;
+            padding-left: 55px;
+            padding-right: 15px;
+            border-radius: 5px;
+            border: 1px solid lightgrey;
+            font-size: 18px;
+            letter-spacing: 3px;
+            font-weight: 600;
+            text-align: center;
+            transition: all 0.3s ease;
+        }
+
+        form .row input:focus {
+            border-color: #5cb85c;
+            box-shadow: inset 0px 0px 2px 2px rgba(92, 184, 92, 0.3);
+        }
+
+        .wrapper form .row i {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 48px;
+            height: 100%;
+            color: #fff;
+            font-size: 18px;
+            background: #5cb85c;
+            border: 1px solid #4cae4c;
+            border-radius: 5px 0 0 5px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 1;
+        }
+
+        .wrapper form .button button {
+            color: #fff;
+            font-size: 16px;
+            font-weight: 600;
+            padding: 0 20px;
+            background: #5cb85c;
+            border: 1px solid green;
+            cursor: pointer;
+            border-radius: 50px;
+            height: 48px;
+            letter-spacing: 0.3px;
+            text-align: center;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            white-space: nowrap;
+            transition: all 0.3s ease;
+        }
+
+        form .button button:hover {
+            background: green;
+        }
+
+        form .button button:disabled {
+            background: #7cae7c;
+            cursor: not-allowed;
+            opacity: 0.85;
+        }
+
+        .spinner {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 3px solid rgba(255,255,255,0.3);
+            border-radius: 50%;
+            border-top-color: #fff;
+            animation: spin 0.8s ease-in-out infinite;
+            margin-right: 10px;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .action-links {
+            text-align: center;
+            margin-top: 15px;
+            font-size: 15px;
+            color: #fff;
+        }
+
+        .action-links a {
+            color: #FFA500;
+            font-weight: 600;
+            text-decoration: none;
+            margin: 0 6px;
+        }
+
+        .action-links a:hover {
+            text-decoration: underline;
+        }
+
+        .resend-btn {
+            background: transparent;
+            border: none;
+            color: #FFA500;
+            font-weight: 600;
+            font-size: 15px;
+            cursor: pointer;
+            text-decoration: underline;
+            padding: 0;
+        }
+
+        .resend-btn:disabled {
+            color: #aaa;
+            cursor: not-allowed;
+            text-decoration: none;
+        }
+    </style>
+</head>
+
+<body>
+    {% if messages %}
+    <div class="alert alert-danger fixed-top text-center" id="success-alert" style="position:fixed; width:100%; top:0; z-index:9999;">
+        <button type="button" class="close" data-dismiss="alert">&times;</button>
+        {% for message in messages %}
+            <strong>{{ message }}</strong><br>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="container">
+        <div class="wrapper">
+            <div class="title">
+                <h2>Verify Email</h2>
+            </div>
+            
+            <div class="subtitle">
+                We've sent a 6-digit verification code to:<br>
+                <strong>{{ email }}</strong>
+            </div>
+
+            <form method="post" action="/verify-email-otp" id="otpForm">
+                {% csrf_token %}
+                
+                <div class="row">
+                    <i class="fas fa-key"></i>
+                    <input type="text" id="otpInput" name="otp" placeholder="Enter 6-Digit OTP" maxlength="6" pattern="[0-9]{6}" required autofocus autocomplete="one-time-code">
+                </div>
+
+                <div class="row button">
+                    <button type="submit" id="verifyBtn">
+                        <span id="verifySpinner" class="spinner" style="display: none;"></span>
+                        <span id="verifyText">Verify & Activate 30-Day Trial</span>
+                    </button>
+                </div>
+            </form>
+
+            <div class="action-links">
+                <form method="post" action="/resend-email-otp" style="display:inline; padding:0;">
+                    {% csrf_token %}
+                    <span id="countdownText" style="display:none; color:#ccc;">Resend OTP in <span id="timer">60</span>s</span>
+                    <button type="submit" id="resendBtn" class="resend-btn">Resend OTP</button>
+                </form>
+                <span style="color:#aaa;">|</span>
+                <a href="/signup">Change Details</a>
+            </div>
+        </div>
+    </div>
+
+    <script src="{% static 'JS/jquery.min.js' %}"></script>
+    <script src="{% static 'JS/bootstrap.min.js' %}"></script>
+    <script>
+        $("#success-alert").fadeTo(4000, 500).slideUp(500, function () {
+            $(this).remove();
+        });
+
+        // 60-second cooldown for resend button
+        var timeLeft = 60;
+        var resendBtn = document.getElementById("resendBtn");
+        var countdownText = document.getElementById("countdownText");
+        var timerSpan = document.getElementById("timer");
+
+        resendBtn.style.display = "none";
+        countdownText.style.display = "inline";
+
+        var countdownInterval = setInterval(function() {
+            timeLeft--;
+            timerSpan.textContent = timeLeft;
+            if (timeLeft <= 0) {
+                clearInterval(countdownInterval);
+                countdownText.style.display = "none";
+                resendBtn.style.display = "inline";
+            }
+        }, 1000);
+
+        // Show spinner on form submit
+        document.getElementById("otpForm").addEventListener("submit", function(e) {
+            var otp = document.getElementById("otpInput").value.trim();
+            if (!/^[0-9]{6}$/.test(otp)) {
+                alert("Please enter a valid 6-digit OTP.");
+                e.preventDefault();
+                return false;
+            }
+
+            var verifyBtn = document.getElementById("verifyBtn");
+            var verifySpinner = document.getElementById("verifySpinner");
+            var verifyText = document.getElementById("verifyText");
+
+            verifySpinner.style.display = "inline-block";
+            verifyText.textContent = "Verifying...";
+            verifyBtn.disabled = true;
+
+            setTimeout(function() {
+                document.getElementById("otpForm").submit();
+            }, 10);
+            e.preventDefault();
+            return false;
+        });
+    </script>
+</body>
+</html>
