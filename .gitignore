@@ -93,7 +93,6 @@ db(_Bundled_).sqlite3
 
 /temp/*
 migrations_archive
-/home/migrations/
 /test_cases/reports/*
 # Production test credentials
 .env.prod.test
