@@ -597,6 +597,7 @@ async def simulate_incoming_test_message(
     if os.environ.get("ENABLE_TEST_ENDPOINTS") != "1":
         raise HTTPException(status_code=404, detail="Not found")
     from ..webhook_handler import process_webhook_payload
+    from ..config import settings
     import time
     phone = "916355783769" if phone_choice == "1" else "917016868618"
     name = "Aditya (6355783769)" if phone_choice == "1" else "Prateek (7016868618)"
@@ -604,13 +605,13 @@ async def simulate_incoming_test_message(
     mock_payload = {
         "object": "whatsapp_business_account",
         "entry": [{
-            "id": "1001693916214003",
+            "id": settings.WHATSAPP_BUSINESS_ACCOUNT_ID,
             "changes": [{
                 "value": {
                     "messaging_product": "whatsapp",
                     "metadata": {
-                        "display_phone_number": "1287337667797572",
-                        "phone_number_id": "1287337667797572"
+                        "display_phone_number": "919727888653",
+                        "phone_number_id": settings.WHATSAPP_PHONE_NUMBER_ID
                     },
                     "contacts": [{
                         "profile": {"name": name},
