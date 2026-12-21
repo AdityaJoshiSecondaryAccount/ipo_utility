@@ -2,7 +2,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File, Form
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func, text
 from sqlalchemy.orm import selectinload
@@ -649,30 +649,51 @@ async def log_outbound_message(
 async def _log_outbound(log_in: OutboundLogCreate, db: AsyncSession):
     clean_phone = log_in.phone_number.replace("+", "").replace(" ", "").replace("-", "")
     
-    # Resolve contact name
+    # Resolve contact name & broker_id
     resolved_name = (log_in.contact_name or "").strip()
-    if not resolved_name or resolved_name.startswith("+"):
+    eff_broker_id = log_in.broker_id
+    if not resolved_name or resolved_name.startswith("+") or eff_broker_id is None:
         try:
             clean_digits = clean_phone[-10:]
             group_stmt = text(
-                "SELECT GroupName FROM home_groupdetail "
+                "SELECT GroupName, user_id FROM home_groupdetail "
                 "WHERE REPLACE(REPLACE(MobileNo, ' ', ''), '-', '') LIKE :phone_pat AND Active = 1 "
                 "ORDER BY id DESC LIMIT 1"
             )
             g_res = await db.execute(group_stmt, {"phone_pat": f"%{clean_digits}%"})
-            g_name = g_res.scalar_one_or_none()
-            if g_name and g_name.strip():
-                resolved_name = g_name.strip()
+            g_row = g_res.first()
+            if g_row:
+                g_name, g_user_id = g_row[0], g_row[1]
+                if (not resolved_name or resolved_name.startswith("+")) and g_name and str(g_name).strip():
+                    resolved_name = str(g_name).strip()
+                if eff_broker_id is None and g_user_id is not None:
+                    eff_broker_id = g_user_id
         except Exception as e:
-            logger.warning(f"Failed to lookup GroupDetail name for {clean_phone}: {e}")
+            logger.warning(f"Failed to lookup GroupDetail for {clean_phone}: {e}")
+
+    if eff_broker_id is None:
+        try:
+            cfg_stmt = select(WhatsAppFlowConfig.selected_broker_id).where(WhatsAppFlowConfig.id == 1)
+            eff_broker_id = (await db.execute(cfg_stmt)).scalar_one_or_none()
+        except Exception:
+            pass
+    if eff_broker_id is None:
+        try:
+            acc_stmt = select(WhatsAppAccount.broker_id).where(WhatsAppAccount.is_active == True).order_by(WhatsAppAccount.id.desc()).limit(1)
+            eff_broker_id = (await db.execute(acc_stmt)).scalar_one_or_none()
+        except Exception:
+            pass
 
     # 1. Find or create Contact & Conversation
-    contact, conv = await _get_or_create_contact_and_conv(db, clean_phone, resolved_name)
+    contact, conv = await _get_or_create_contact_and_conv(
+        db, clean_phone, resolved_name, broker_id=eff_broker_id
+    )
 
     # 3. Store message in Database
     now = utcnow()
     new_msg = Message(
         conversation_id=conv.id,
+        broker_id=conv.broker_id,
         wamid=log_in.wamid,
         direction="outbound",
         message_type=log_in.message_type,
@@ -1242,6 +1263,178 @@ async def broadcast_flow_campaign(
         sent_count=sent_count,
         failed_count=failed_count,
         details=details
+    )
+
+
+def _extract_phones_from_upload(filename: str, raw_bytes: bytes, limit: int = 250) -> List[str]:
+    """Extracts, normalizes (91...), and deduplicates Indian/E.164 phone numbers from .xlsx or .csv."""
+    import io, csv, re
+    seen = set()
+    phones: List[str] = []
+
+    def _add_candidate(val):
+        if val is None:
+            return
+        s = str(val).strip()
+        if s.endswith(".0"):
+            s = s[:-2]
+        digits = re.sub(r"\D", "", s)
+        if len(digits) == 10 and digits[0] in "6789":
+            digits = "91" + digits
+        elif len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+            digits = "91" + digits[1:]
+        elif len(digits) == 12 and digits.startswith("91") and digits[2] in "6789":
+            pass
+        elif not (11 <= len(digits) <= 15):
+            return
+        if digits not in seen:
+            seen.add(digits)
+            phones.append(digits)
+
+    lower_name = (filename or "").lower()
+    if lower_name.endswith(".csv"):
+        text_data = raw_bytes.decode("utf-8-sig", errors="ignore")
+        for row in csv.reader(io.StringIO(text_data)):
+            for cell in row:
+                _add_candidate(cell)
+                if len(phones) >= limit:
+                    return phones
+    elif lower_name.endswith(".xlsx"):
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            for ws in wb.worksheets:
+                for row in ws.iter_rows(values_only=True):
+                    for cell in row:
+                        _add_candidate(cell)
+                        if len(phones) >= limit:
+                            return phones
+        finally:
+            wb.close()
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported file type. Please upload an .xlsx or .csv file.")
+
+    return phones
+
+
+@router.post("/campaigns/broadcast-excel", response_model=BroadcastCampaignResponse)
+async def broadcast_template_excel(
+    request: Request,
+    file: UploadFile = File(...),
+    template_name: str = Form(...),
+    language_code: str = Form("en"),
+    var1: str = Form(""),
+    var2: str = Form(""),
+    broker_id: Optional[int] = Form(None),
+    max_targets: int = Form(250),
+    db: AsyncSession = Depends(get_db),
+):
+    """Uploads an .xlsx or .csv phone list and broadcasts an approved Meta template."""
+    import httpx
+    from ..config import settings
+
+    raw_bytes = await file.read()
+    cap = max(1, min(int(max_targets or 250), 250))
+    phones = _extract_phones_from_upload(file.filename or "", raw_bytes, limit=cap)
+    if not phones:
+        raise HTTPException(status_code=400, detail="No valid phone numbers found in the uploaded file.")
+
+    session_broker_id = getattr(request.state, "broker_id", None)
+    eff_broker_id = session_broker_id or broker_id or 56
+    active_phone_id, active_token = await _get_active_whatsapp_creds(db, eff_broker_id)
+
+    url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{active_phone_id}/messages"
+    headers = {"Authorization": f"Bearer {active_token}", "Content-Type": "application/json"}
+
+    params_list = []
+    if (var1 or "").strip():
+        params_list.append({"type": "text", "text": var1.strip()})
+    if (var2 or "").strip():
+        params_list.append({"type": "text", "text": var2.strip()})
+
+    template_obj = {
+        "name": template_name.strip(),
+        "language": {"code": (language_code or "en").strip()},
+    }
+    if params_list:
+        template_obj["components"] = [{"type": "body", "parameters": params_list}]
+
+    sent_count = 0
+    failed_count = 0
+    details = []
+
+    async with httpx.AsyncClient(timeout=15) as http_client:
+        for clean_phone in phones:
+            contact, conv = await _get_or_create_contact_and_conv(
+                db, clean_phone, f"+{clean_phone}", broker_id=eff_broker_id
+            )
+            payload = {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": clean_phone,
+                "type": "template",
+                "template": template_obj,
+            }
+            wamid = None
+            status = "sent"
+            err_msg = None
+            try:
+                resp = await http_client.post(url, headers=headers, json=payload)
+                if resp.status_code < 400:
+                    wamid = resp.json().get("messages", [{}])[0].get("id")
+                    sent_count += 1
+                    details.append({"name": f"+{clean_phone}", "phone": clean_phone, "status": "sent", "wamid": wamid})
+                else:
+                    status = "failed"
+                    err_msg = resp.text[:300]
+                    failed_count += 1
+                    details.append({"name": f"+{clean_phone}", "phone": clean_phone, "status": "failed", "error": err_msg})
+            except Exception as exc:
+                status = "failed"
+                err_msg = str(exc)[:300]
+                failed_count += 1
+                details.append({"name": f"+{clean_phone}", "phone": clean_phone, "status": "failed", "error": err_msg})
+
+            msg_text = f"[Template: {template_name.strip()}]" + (f" ({var1.strip()})" if var1.strip() else "")
+            new_msg = Message(
+                conversation_id=conv.id,
+                broker_id=conv.broker_id,
+                wamid=wamid,
+                direction="outbound",
+                message_type="template",
+                text=msg_text,
+                status=status,
+                error_message=err_msg,
+                timestamp=utcnow(),
+            )
+            conv.last_message_text = msg_text
+            conv.last_message_time = new_msg.timestamp
+            conv.last_message_status = status
+            db.add(new_msg)
+            await db.commit()
+            await db.refresh(new_msg)
+
+            await manager.broadcast("NEW_MESSAGE", {
+                "message": {
+                    "id": new_msg.id,
+                    "conversation_id": conv.id,
+                    "wamid": new_msg.wamid,
+                    "direction": new_msg.direction,
+                    "message_type": new_msg.message_type,
+                    "text": new_msg.text,
+                    "status": new_msg.status,
+                    "timestamp": new_msg.timestamp.isoformat(),
+                },
+                "conversation_id": conv.id,
+            }, broker_id=conv.broker_id)
+            await asyncio.sleep(0.12)
+
+    return BroadcastCampaignResponse(
+        status="completed",
+        total_targets=len(phones),
+        sent_count=sent_count,
+        failed_count=failed_count,
+        details=details,
     )
 
 

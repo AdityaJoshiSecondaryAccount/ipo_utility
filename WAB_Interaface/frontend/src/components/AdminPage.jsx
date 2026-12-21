@@ -53,6 +53,13 @@ export const AdminPage = ({ onBack, username }) => {
   const [broadcasting, setBroadcasting] = useState(false);
   const [broadcastResult, setBroadcastResult] = useState(null);
 
+  // Excel / CSV Template Broadcast State
+  const [excelFile, setExcelFile] = useState(null);
+  const [excelTemplate, setExcelTemplate] = useState('ipo_schedule_update');
+  const [excelVar1, setExcelVar1] = useState('Carlsberg India Limited');
+  const [excelVar2, setExcelVar2] = useState('');
+  const [excelBroadcasting, setExcelBroadcasting] = useState(false);
+
   // Phone Coexistence & Embedded Signup State
   const [connectingFB, setConnectingFB] = useState(false);
   const [fbSdkReady, setFbSdkReady] = useState(false);
@@ -449,6 +456,50 @@ export const AdminPage = ({ onBack, username }) => {
       alert("Error broadcasting campaign: " + e.message);
     } finally {
       setBroadcasting(false);
+    }
+  };
+
+  const handleExcelBroadcast = async () => {
+    if (!excelFile) {
+      alert("Please select an .xlsx or .csv file first.");
+      return;
+    }
+    if (!excelTemplate) {
+      alert("Please select an approved template.");
+      return;
+    }
+    const matched = availableTemplates.find(t => t.name === excelTemplate);
+    const langCode = matched?.language || 'en';
+    if (!window.confirm(`Send template "${excelTemplate}" to numbers in "${excelFile.name}" (max 250)?`)) {
+      return;
+    }
+    setExcelBroadcasting(true);
+    setBroadcastResult(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', excelFile);
+      fd.append('template_name', excelTemplate);
+      fd.append('language_code', langCode);
+      fd.append('var1', excelVar1);
+      fd.append('var2', excelVar2);
+      fd.append('broker_id', String(selectedBrokerId || 56));
+      fd.append('max_targets', '250');
+
+      const res = await fetch('/chat-api/campaigns/broadcast-excel', {
+        method: 'POST',
+        body: fd,
+      });
+      if (res.ok) {
+        const result = await res.json();
+        setBroadcastResult(result);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert("Excel broadcast failed: " + (err.detail || res.statusText));
+      }
+    } catch (e) {
+      alert("Error broadcasting Excel list: " + e.message);
+    } finally {
+      setExcelBroadcasting(false);
     }
   };
 
@@ -1232,6 +1283,96 @@ export const AdminPage = ({ onBack, username }) => {
                     })}
                   </div>
                 )}
+              </div>
+
+              {/* Excel / CSV Template Broadcast Card */}
+              <div style={{ backgroundColor: '#111b21', borderRadius: '12px', border: '1px solid #222e35', padding: '18px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Send size={18} color="#00a884" />
+                    <span style={{ fontSize: '15px', fontWeight: 600, color: '#e9edef' }}>Excel / CSV Template Broadcast</span>
+                  </div>
+                  <span style={{ fontSize: '12px', color: '#8696a0' }}>Reads & deduplicates numbers from .xlsx / .csv (capped at 250/run)</span>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12px', color: '#8696a0', marginBottom: '6px' }}>Approved Template</label>
+                    <select
+                      value={excelTemplate}
+                      onChange={(e) => setExcelTemplate(e.target.value)}
+                      style={{ width: '100%', padding: '9px 12px', backgroundColor: '#202c33', color: '#e9edef', border: '1px solid #2a3942', borderRadius: '8px', fontSize: '13px' }}
+                    >
+                      {availableTemplates.filter(t => String(t.status || '').toUpperCase() === 'APPROVED').length === 0 ? (
+                        <option value={excelTemplate}>{excelTemplate}</option>
+                      ) : (
+                        availableTemplates
+                          .filter(t => String(t.status || '').toUpperCase() === 'APPROVED')
+                          .map((tpl) => (
+                            <option key={tpl.id || tpl.name} value={tpl.name}>
+                              {tpl.name} ({tpl.category})
+                            </option>
+                          ))
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12px', color: '#8696a0', marginBottom: '6px' }}>Variable {'{{1}}'} (Optional)</label>
+                    <input
+                      type="text"
+                      value={excelVar1}
+                      onChange={(e) => setExcelVar1(e.target.value)}
+                      placeholder="e.g. Carlsberg India Limited"
+                      style={{ width: '100%', padding: '9px 12px', backgroundColor: '#202c33', color: '#e9edef', border: '1px solid #2a3942', borderRadius: '8px', fontSize: '13px', boxSizing: 'border-box' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12px', color: '#8696a0', marginBottom: '6px' }}>Variable {'{{2}}'} (Optional)</label>
+                    <input
+                      type="text"
+                      value={excelVar2}
+                      onChange={(e) => setExcelVar2(e.target.value)}
+                      placeholder="Leave blank if 1 variable"
+                      style={{ width: '100%', padding: '9px 12px', backgroundColor: '#202c33', color: '#e9edef', border: '1px solid #2a3942', borderRadius: '8px', fontSize: '13px', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', paddingTop: '4px' }}>
+                  <input
+                    type="file"
+                    accept=".xlsx,.csv"
+                    onChange={(e) => setExcelFile(e.target.files?.[0] || null)}
+                    style={{ color: '#e9edef', fontSize: '13px' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleExcelBroadcast}
+                    disabled={excelBroadcasting || !excelFile}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: '8px',
+                      backgroundColor: excelFile && !excelBroadcasting ? '#00a884' : '#202c33',
+                      color: excelFile && !excelBroadcasting ? '#ffffff' : '#8696a0',
+                      border: 'none', borderRadius: '8px', padding: '10px 18px',
+                      fontSize: '13px', fontWeight: 600,
+                      cursor: excelFile && !excelBroadcasting ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    {excelBroadcasting ? (
+                      <>
+                        <Loader2 size={16} className="animate-spin" />
+                        <span>Sending Excel Broadcast...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send size={16} />
+                        <span>Send Excel Broadcast</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {/* Broadcast Result Banner if available */}

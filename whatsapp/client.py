@@ -6,7 +6,7 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-def _log_outbound_to_fastapi(phone_number, text, msg_type="text", media_url=None, media_filename=None, wamid=None, contact_name=None):
+def _log_outbound_to_fastapi(phone_number, text, msg_type="text", media_url=None, media_filename=None, wamid=None, contact_name=None, broker_id=None):
     def run():
         fastapi_url = getattr(settings, "FASTAPI_INTERNAL_URL", "http://127.0.0.1:8005/chat-api")
         url = f"{fastapi_url}/log-outbound"
@@ -18,7 +18,8 @@ def _log_outbound_to_fastapi(phone_number, text, msg_type="text", media_url=None
             "media_filename": str(media_filename) if media_filename else None,
             "wamid": wamid,
             "contact_name": contact_name,
-            "status": "sent"
+            "status": "sent",
+            "broker_id": broker_id,
         }
         try:
             headers = {}
@@ -214,7 +215,8 @@ def send_order_confirmation(phone_number, ipo_name, order_type, group_name,
             text=exact_text,
             msg_type="template",
             wamid=wamid,
-            contact_name=group_name
+            contact_name=group_name,
+            broker_id=broker_id,
         )
     return res
 
@@ -281,7 +283,8 @@ def send_image_message(phone_number, media_id=None, image_url=None, caption=None
             text=caption or "",
             msg_type="image",
             media_url=image_url or str(media_id) if media_id else None,
-            wamid=wamid
+            wamid=wamid,
+            broker_id=broker_id,
         )
     return res
 
@@ -314,7 +317,8 @@ def send_text_message(phone_number, text, broker_id=None):
             phone_number=phone_number,
             text=str(text),
             msg_type="text",
-            wamid=wamid
+            wamid=wamid,
+            broker_id=broker_id,
         )
     return res
 
@@ -451,7 +455,8 @@ def send_ipo_flow_to_user(phone_number, log_to_fastapi=True, flow_id=None, broke
             phone_number=clean_phone,
             text="IPO Order Form (Flow)",
             msg_type="interactive",
-            wamid=wamid
+            wamid=wamid,
+            broker_id=broker_id,
         )
     return res
 
@@ -614,6 +619,7 @@ def send_grouped_order_confirmation(
             text=exact_text,
             msg_type="template",
             wamid=wamid,
-            contact_name=group_name
+            contact_name=group_name,
+            broker_id=broker_id,
         )
     return res

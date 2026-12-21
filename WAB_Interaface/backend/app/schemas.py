@@ -56,6 +56,7 @@ class OutboundLogCreate(BaseModel):
     media_filename: Optional[str] = None
     wamid: Optional[str] = None
     status: str = "sent"
+    broker_id: Optional[int] = None
 
 class MessageResponse(BaseModel):
     id: int

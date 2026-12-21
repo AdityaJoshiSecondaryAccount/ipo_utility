@@ -209,10 +209,67 @@ async def _send_auto_flow_reply(
         logger.warning(f"Failed to auto-send Flow to {clean_phone}: {exc}")
 
 
+def _is_ipo_details_trigger(msg_type: str, button_payload, body_text) -> bool:
+    """True when user taps the 'View Details' quick-reply button on an IPO info template."""
+    if msg_type not in ("button", "interactive"):
+        return False
+    btn_l = str(button_payload or "").strip().lower()
+    txt_l = str(body_text or "").strip().lower()
+    return btn_l == "view details" or txt_l == "view details"
+
+
+async def _send_ipo_details_card(to_phone: str, phone_number_id: str = None, access_token: str = None):
+    """Uploads and sends the Carlsberg India IPO details card inside the free 24h window."""
+    from pathlib import Path
+    clean_phone = to_phone.replace("+", "").replace(" ", "").replace("-", "")
+    active_phone_id = phone_number_id or settings.WHATSAPP_PHONE_NUMBER_ID
+    active_token = access_token or settings.WHATSAPP_ACCESS_TOKEN
+    card_path = Path(__file__).resolve().parent.parent / "uploads" / "ipo_cards" / "carlsberg_india_plus_field.png"
+    if not card_path.exists():
+        logger.warning(f"IPO details card not found at {card_path}")
+        return
+
+    media_url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{active_phone_id}/media"
+    headers = {"Authorization": f"Bearer {active_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            with open(card_path, "rb") as f:
+                files = {"file": (card_path.name, f, "image/png")}
+                data = {"messaging_product": "whatsapp", "type": "image/png"}
+                up_resp = await client.post(media_url, headers=headers, data=data, files=files)
+            if up_resp.status_code >= 400:
+                logger.warning(f"Failed to upload IPO card media: HTTP {up_resp.status_code} {up_resp.text[:200]}")
+                return
+            media_id = up_resp.json().get("id")
+        if media_id:
+            msg_url = f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{active_phone_id}/messages"
+            msg_payload = {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": clean_phone,
+                "type": "image",
+                "image": {
+                    "id": str(media_id),
+                    "caption": "Carlsberg India Limited — IPO Details",
+                },
+            }
+            async with httpx.AsyncClient(timeout=15.0) as msg_client:
+                m_resp = await msg_client.post(
+                    msg_url,
+                    headers={**headers, "Content-Type": "application/json"},
+                    json=msg_payload,
+                )
+            logger.info(f"Auto-sent Carlsberg India IPO card to {clean_phone} (media_id={media_id}): HTTP {m_resp.status_code}")
+    except Exception as exc:
+        logger.warning(f"Failed to auto-send IPO details card to {clean_phone}: {exc}")
+
+
 def _is_django_trigger(button_payload, body_text) -> bool:
     """True if a button/text is a View Orders / status / IPO action that Django must handle."""
-    btn_lower = str(button_payload or "").lower()
-    txt_lower = str(body_text or "").lower()
+    btn_lower = str(button_payload or "").strip().lower()
+    txt_lower = str(body_text or "").strip().lower()
+    if btn_lower == "view details" or txt_lower == "view details":
+        return False
     return any(k in btn_lower for k in ("order", "status", "view", "history")) or \
         any(k in txt_lower for k in ("order", "status", "view", "history", "ipo"))
 
@@ -479,7 +536,14 @@ async def process_webhook_payload(payload: dict, session: AsyncSession):
                         await _send_auto_flow_reply(
                             sender_phone,
                             conv.broker_id or tenant_broker_id,
-                            tenant_phone_number_id,
+                            incoming_phone_id,
+                            tenant_token,
+                        )
+                    elif _is_ipo_details_trigger(extracted["msg_type"], button_payload, body_text):
+                        logger.info(f"Detected 'View Details' quick reply from {sender_phone}; sending IPO details card...")
+                        await _send_ipo_details_card(
+                            sender_phone,
+                            incoming_phone_id,
                             tenant_token,
                         )
                     elif _is_django_trigger(button_payload, body_text):
